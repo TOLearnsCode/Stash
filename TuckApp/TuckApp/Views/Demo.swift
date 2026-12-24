@@ -48,10 +48,10 @@ enum Demo {
             ("sort", { set(.add, few + images, .sorted) }),
             ("check", { set(.check, few, keep: false) }),
             ("moving", {
-                reporter.startPhase(phase: "Copying to drive", totalBytes: 15_200_000_000)
-                reporter.advance(bytes: 6_000_000_000)
+                reporter.startPhase(phase: "Copying to drive", totalBytes: 2_400_000_000)
+                reporter.advance(bytes: 1_100_000_000)
                 reporter.file(name: "Holiday video.mov")
-                reporter.timeLeft(text: "about 40 sec left")
+                reporter.timeLeft(text: "about 4 sec left")
                 model.progress = reporter
                 set(.moving)
             }),
@@ -67,9 +67,14 @@ enum Demo {
                 show()
                 try? await Task.sleep(for: .seconds(name == "moving" ? 2.6 : 0.9))
                 guard let view = NSApp.windows.first(where: \.isVisible)?.contentView,
-                      let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+                      // Twice the size, so the pictures stay sharp in the README.
+                      let image = NSBitmapImageRep(
+                        bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2,
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
+                image.size = view.bounds.size
                 view.cacheDisplay(in: view.bounds, to: image)
-                let data = image.representation(using: .jpeg, properties: [.compressionFactor: 0.7])
+                let data = image.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
                 try? data?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(mode)-\(name).jpg"))
             }
         }
