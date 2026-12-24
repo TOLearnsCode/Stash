@@ -9,6 +9,20 @@ struct MovingView: View {
         TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / 60)) { context in
             MovingFrame(state: progress.snapshot, now: context.date, still: reduceMotion)
         }
+        .overlay(alignment: .bottom) {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let stage = progress.snapshot.stage
+                let stopping = progress.isCancelled()
+                // Once files are being deleted or swapped in, it is too late.
+                Button(stopping ? "Stopping" : "Stop") { progress.cancel() }
+                    .buttonStyle(.quiet)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(stopping)
+                    .opacity(stage == .moving || stage == .checking ? 1 : 0)
+                    .accessibilityHint("Nothing on your Mac or drive is lost")
+            }
+            .padding(.bottom, 26)
+        }
     }
 }
 
@@ -23,8 +37,8 @@ struct MovingFrame: View {
         let dark = colorScheme == .dark
         GeometryReader { window in
             let size = window.size
-            let scale = max(0.3, min(400 / 480, (size.width - 40) / 480, (size.height - 130) / 452))
-            let top = max(0, (size.height - 452 * scale - 118) / 2 - 20 * scale)
+            let scale = max(0.3, min(400 / 480, (size.width - 40) / 480, (size.height - 200) / 452))
+            let top = max(0, (size.height - 452 * scale - 190) / 2 - 20 * scale)
             ZStack(alignment: .top) {
                 // The canvas covers the window so papers fall from its very top.
                 Canvas { context, _ in
@@ -59,7 +73,7 @@ struct MovingFrame: View {
             }
             .frame(width: size.width, height: size.height, alignment: .top)
         }
-        .background(dark ? Color(hex: 0x131716) : .white)
+        .background(Color.page)
         .contentShape(Rectangle())
     }
 
@@ -381,69 +395,4 @@ private func pop(_ v: Double) -> Double {
     if u == 0 { return 0 }
     let w = u - 1
     return 1 + 2.7 * w * w * w + 1.7 * w * w
-}
-
-extension Color {
-    init(hex: UInt32) {
-        self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255
-        )
-    }
-}
-
-/// Draws set moments of the screen to image files and quits, so the build can
-/// check it without a person: STASH_RENDER=<folder> Tuck.app/Contents/MacOS/Tuck
-enum MovingPreview {
-    static func renderIfAsked() {
-        guard let folder = ProcessInfo.processInfo.environment["STASH_RENDER"] else { return }
-        MainActor.assumeIsolated { render(to: URL(fileURLWithPath: folder)) }
-        exit(0)
-    }
-
-    @MainActor private static func render(to folder: URL) {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
-        let total: UInt64 = 15_200_000_000
-        func at(_ t: Double) -> Date { start.addingTimeInterval(t) }
-        func state(_ stage: MovingState.Stage, back: Bool = false, part: Double, movedAt: Double? = nil, checked: Double = 0, doneAt: Double? = nil) -> MovingState {
-            var s = MovingState()
-            s.stage = stage
-            s.back = back
-            s.movingSince = start
-            s.phaseSince = start
-            s.movedAt = movedAt.map(at)
-            s.doneAt = doneAt.map(at)
-            s.total = total
-            s.completed = UInt64(Double(total) * part)
-            s.checked = checked
-            s.file = "A very long file name that somebody forgot to shorten before they saved it.mov"
-            s.timeLeft = "about 40 sec left"
-            return s
-        }
-        let moments: [(MovingState, Double, ColorScheme)] = [
-            (state(.moving, part: 0.05), 0.75, .light),
-            (state(.moving, part: 0.4), 20.3, .light),
-            (state(.checking, part: 0.5, movedAt: 30, checked: 0.5), 40, .dark),
-            (state(.done, part: 1, movedAt: 30, checked: 1, doneAt: 50), 50.5, .light),
-            (state(.done, part: 1, movedAt: 0.3, checked: 1, doneAt: 1.2), 3, .dark),
-            (state(.moving, back: true, part: 0.3), 12.4, .light),
-            (state(.checking, back: true, part: 0.4, movedAt: 30, checked: 0.4), 40, .dark),
-            (state(.done, back: true, part: 1, movedAt: 30, checked: 1, doneAt: 50), 53, .light),
-        ]
-        let sheet = LazyVGrid(columns: Array(repeating: GridItem(.fixed(360), spacing: 0), count: 4), spacing: 0) {
-            ForEach(0..<moments.count, id: \.self) { i in
-                MovingFrame(state: moments[i].0, now: at(moments[i].1))
-                    .frame(width: 360, height: 440)
-                    .environment(\.colorScheme, moments[i].2)
-            }
-        }
-        .frame(width: 1440, height: 880)
-        let renderer = ImageRenderer(content: sheet)
-        guard let image = renderer.cgImage,
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
-        else { exit(1) }
-        try? data.write(to: folder.appendingPathComponent("moving.jpg"))
-    }
 }

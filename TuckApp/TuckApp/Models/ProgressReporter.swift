@@ -29,6 +29,7 @@ struct MovingState {
 final class ProgressReporter: FfiProgress, @unchecked Sendable {
     private let lock = NSLock()
     private var state = MovingState()
+    private var stopping = false
 
     var snapshot: MovingState {
         lock.lock()
@@ -59,6 +60,8 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
                 s.stage = .moving
                 s.back = phase == "Restoring files"
                 s.movingSince = now
+                s.movedAt = nil
+                s.checked = 0
             case "Removing archive copy":
                 s.stage = .tidying
                 s.checked = 1
@@ -92,6 +95,26 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
     }
 
     func finishPhase() {}
+
+    func isCancelled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopping
+    }
+
+    func cancel() {
+        lock.lock()
+        stopping = true
+        lock.unlock()
+    }
+
+    /// Copied and checked: only deleting the originals is left.
+    func tidy() {
+        change { s in
+            s.stage = .tidying
+            s.checked = 1
+        }
+    }
 
     /// Everything went well: show the finished screen.
     func finish() {

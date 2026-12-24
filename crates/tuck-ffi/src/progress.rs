@@ -10,6 +10,8 @@ pub trait FfiProgress: Send + Sync {
     fn finish_phase(&self);
     /// The file being worked on, a few times a second at most.
     fn file(&self, name: String);
+    /// Asked often: true stops the operation, which cleans up after itself.
+    fn is_cancelled(&self) -> bool;
     /// A fresh estimate, already worded for people: "about 1 min 30 sec left".
     fn time_left(&self, text: String);
 }
@@ -53,6 +55,10 @@ impl tuck_core::progress::Progress for ProgressBridge {
         }
         *named = Some(now);
         self.inner.file(name.to_string());
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.is_cancelled()
     }
 
     fn finish_phase(&self) {

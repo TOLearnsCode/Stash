@@ -6,12 +6,12 @@ use chrono::Utc;
 use filetime::FileTime;
 
 use crate::copy;
-use crate::drive::{self, archive_path_on_drive, drive_name, DriveInfo};
+use crate::drive::{self, drive_name, DriveInfo};
 use crate::error::{IoContext, TuckError, TuckResult};
 use crate::manifest::{ArchiveEntry, Manifest};
 use crate::pending::{PendingKind, PendingOperation};
 use crate::progress::Progress;
-use crate::transfer::{self, FileItem, Names};
+use crate::transfer::{self, FileItem, Inventory, Names};
 
 /// Information about a planned restore operation.
 #[derive(Debug)]
@@ -49,7 +49,7 @@ pub fn plan_restore(path: &Path, drive: &DriveInfo) -> TuckResult<RestorePlan> {
         .ok_or_else(|| TuckError::NotArchived(original_path.clone()))?
         .clone();
 
-    let archive_path = archive_path_on_drive(&drive.root_path, &original_path);
+    let archive_path = entry.path_on(&drive.root_path);
 
     if !archive_path.exists() {
         return Err(TuckError::PathNotFound(archive_path));
@@ -143,57 +143,17 @@ pub fn execute_restore(
         kind: PendingKind::Restore,
         original_path: staging.clone(),
         archive_path: plan.archive_path.clone(),
+        more_archive_paths: Vec::new(),
         started_at: Utc::now(),
     };
     PendingOperation::write(&plan.drive_root, &pending)?;
 
-    // Step 2: Copy back. The hash of what was read must match the manifest,
-    // which catches files that went bad on the drive.
-    if let Some(p) = progress {
-        p.start_phase("Restoring files", entry.size_bytes);
+    let copied = copy_back(plan, &entry, &staging, &on_drive, &listed, &extras, progress);
+    if let Err(e) = copied {
+        // Nothing but the staging copy exists yet, so that is all this removes.
+        let _ = PendingOperation::cleanup(&plan.drive_root, &pending);
+        return Err(e);
     }
-    if entry.is_directory {
-        // From the manifest first, so folders keep their original spelling.
-        fs::create_dir_all(&staging).io_context(&staging)?;
-        for file in &listed {
-            if let Some(parent) = staging.join(&file.rel).parent() {
-                fs::create_dir_all(parent).io_context(parent)?;
-            }
-        }
-    }
-    transfer::create_dirs(&staging, &on_drive, Names::Mac)?;
-    let read = transfer::copy_files(&plan.archive_path, &staging, &listed, (Names::Drive, Names::Mac), progress)?;
-    for (cs, got) in entry.checksums.iter().zip(&read) {
-        if cs.hash != got.hash {
-            return Err(TuckError::ChecksumMismatch {
-                path: plan.archive_path.join(&cs.relative_path),
-                expected: cs.hash.clone(),
-                actual: got.hash.clone(),
-            });
-        }
-    }
-    let extra_sums = transfer::copy_files(&plan.archive_path, &staging, &extras, (Names::Mac, Names::Mac), progress)?;
-    // Links in the manifest, plus any added on the drive since.
-    transfer::create_symlinks(&staging, &on_drive.symlinks, Names::Mac)?;
-    transfer::create_symlinks(&staging, &entry.symlinks, Names::Mac)?;
-    transfer::set_dir_times(&staging, &on_drive, Names::Mac)?;
-    transfer::flush_drive(&staging, &listed, Names::Mac)?;
-    transfer::flush_drive(&staging, &extras, Names::Mac)?;
-    if let Some(p) = progress {
-        p.finish_phase();
-    }
-
-    // Step 3: Verify the restored files before the archive can be removed
-    if let Some(p) = progress {
-        p.start_phase("Verifying restored files", entry.size_bytes);
-    }
-    transfer::verify_files(&staging, &read, Names::Mac, progress)?;
-    transfer::verify_files(&staging, &extra_sums, Names::Mac, progress)?;
-    if let Some(p) = progress {
-        p.finish_phase();
-    }
-
-    transfer::set_modes(&staging, &entry.checksums)?;
 
     // Step 4: Swap into place, keeping whatever was there
     if plan.original_path.symlink_metadata().is_ok() {
@@ -228,5 +188,70 @@ pub fn execute_restore(
     // Clear pending marker — operation completed successfully
     PendingOperation::clear(&plan.drive_root)?;
 
+    Ok(())
+}
+
+/// Copy everything to the staging path and check it.
+fn copy_back(
+    plan: &RestorePlan,
+    entry: &ArchiveEntry,
+    staging: &Path,
+    on_drive: &Inventory,
+    listed: &[FileItem],
+    extras: &[FileItem],
+    progress: Option<&dyn Progress>,
+) -> TuckResult<()> {
+    let listed_jobs = transfer::copy_jobs(&plan.archive_path, staging, listed, (Names::Drive, Names::Mac));
+    let extra_jobs = transfer::copy_jobs(&plan.archive_path, staging, extras, (Names::Mac, Names::Mac));
+    // Step 2: Copy back. The hash of what was read must match the manifest,
+    // which catches files that went bad on the drive.
+    if let Some(p) = progress {
+        p.start_phase("Restoring files", entry.size_bytes);
+    }
+    if entry.is_directory {
+        // From the manifest first, so folders keep their original spelling.
+        fs::create_dir_all(staging).io_context(staging)?;
+        for file in listed {
+            if let Some(parent) = staging.join(&file.rel).parent() {
+                fs::create_dir_all(parent).io_context(parent)?;
+            }
+        }
+    }
+    transfer::create_dirs(staging, on_drive, Names::Mac)?;
+    let read = transfer::copy_files(&listed_jobs, progress)?;
+    for (cs, got) in entry.checksums.iter().zip(&read) {
+        if cs.hash != got.hash {
+            return Err(TuckError::ChecksumMismatch {
+                path: plan.archive_path.join(&cs.relative_path),
+                expected: cs.hash.clone(),
+                actual: got.hash.clone(),
+            });
+        }
+    }
+    let extra_sums = transfer::copy_files(&extra_jobs, progress)?;
+    // Links in the manifest, plus any added on the drive since.
+    transfer::create_symlinks(staging, &on_drive.symlinks, Names::Mac)?;
+    transfer::create_symlinks(staging, &entry.symlinks, Names::Mac)?;
+    transfer::set_dir_times(staging, on_drive, Names::Mac)?;
+    transfer::flush_drive(staging, &listed_jobs)?;
+    transfer::flush_drive(staging, &extra_jobs)?;
+    if let Some(p) = progress {
+        p.finish_phase();
+    }
+
+    // Step 3: Verify the restored files before the archive can be removed
+    if let Some(p) = progress {
+        p.start_phase("Verifying restored files", entry.size_bytes);
+    }
+    transfer::verify_files(staging, &read, Names::Mac, progress)?;
+    transfer::verify_files(staging, &extra_sums, Names::Mac, progress)?;
+    if let Some(p) = progress {
+        p.finish_phase();
+    }
+
+    transfer::set_modes(staging, &entry.checksums)?;
+    if progress.is_some_and(|p| p.cancelled()) {
+        return Err(TuckError::Cancelled);
+    }
     Ok(())
 }

@@ -10,6 +10,10 @@ pub trait Progress {
     fn advance(&self, bytes: u64);
     /// Work has started on this file. Several can be in progress at once.
     fn file(&self, _name: &str) {}
+    /// Asked often. True makes the operation stop and clean up after itself.
+    fn cancelled(&self) -> bool {
+        false
+    }
     /// The current phase has finished.
     fn finish_phase(&self);
 }

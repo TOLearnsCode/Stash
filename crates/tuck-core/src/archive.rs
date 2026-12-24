@@ -1,15 +1,17 @@
+use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
 use crate::copy;
-use crate::drive::{self, archive_path_on_drive, DriveInfo};
+use crate::drive::{self, archive_path_on_drive, drive_name, DriveInfo};
 use crate::error::{IoContext, TuckError, TuckResult};
 use crate::manifest::{ArchiveEntry, FileChecksum, Manifest};
 use crate::pending::{PendingKind, PendingOperation};
 use crate::progress::Progress;
 use crate::protect;
-use crate::transfer::{self, Names};
+use crate::transfer::{self, Inventory, Names};
 
 /// Information about a planned add operation.
 #[derive(Debug)]
@@ -25,6 +27,12 @@ pub struct AddPlan {
 /// Plan an add operation: validate paths, compute sizes, check for conflicts.
 /// If `force` is true, allow replacing an existing archive entry.
 pub fn plan_add(path: &Path, drive: &DriveInfo, force: bool) -> TuckResult<AddPlan> {
+    plan_add_to(path, drive, force, None)
+}
+
+/// Like `plan_add`, but into a folder on the drive, such as "Uni" or
+/// "Images/Login page", instead of mirroring the original path.
+pub fn plan_add_to(path: &Path, drive: &DriveInfo, force: bool, folder: Option<&str>) -> TuckResult<AddPlan> {
     // Canonicalize the source path
     let original_path = path
         .canonicalize()
@@ -46,18 +54,21 @@ pub fn plan_add(path: &Path, drive: &DriveInfo, force: bool) -> TuckResult<AddPl
         }
     }
 
-    let archive_path = archive_path_on_drive(&drive.root_path, &original_path);
+    let archive_path = match folder {
+        None => archive_path_on_drive(&drive.root_path, &original_path),
+        Some(folder) => {
+            check_folder_name(folder)?;
+            let name = original_path.file_name().unwrap_or_default().to_string_lossy();
+            drive.root_path.join(drive_name(folder)).join(drive_name(&name))
+        }
+    };
 
-    // Check if already archived in manifest
-    let manifest = Manifest::load(&drive.root_path)?;
     // A record whose files are gone (deleted in Finder, say) protects nothing,
-    // so it doesn't block a new copy. execute_add replaces it.
-    let copy_exists = !matches!(
-        archive_path.symlink_metadata(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-    );
-    if manifest.find_entry(&original_path).is_some() && copy_exists && !force {
-        return Err(TuckError::AlreadyExists(original_path));
+    // so it doesn't block a new copy. execute_batch replaces it.
+    if let Some(entry) = Manifest::load(&drive.root_path)?.find_entry(&original_path) {
+        if exists(&entry.path_on(&drive.root_path)) && !force {
+            return Err(TuckError::AlreadyExists(original_path));
+        }
     }
 
     let is_directory = original_path.is_dir();
@@ -76,92 +87,196 @@ pub fn plan_add(path: &Path, drive: &DriveInfo, force: bool) -> TuckResult<AddPl
     })
 }
 
+/// Something is there, even if it is a broken link or can't be read.
+fn exists(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+fn check_folder_name(folder: &str) -> TuckResult<()> {
+    let ok = !folder.is_empty()
+        && folder.split('/').all(|part| !part.trim().is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']));
+    if ok {
+        Ok(())
+    } else {
+        Err(TuckError::Other(format!("\"{folder}\" can't be used as a folder name.")))
+    }
+}
+
+/// `path`, or "name 2.ext" and so on if that is taken. What is already on the
+/// drive may be the person's own, so it is never replaced.
+fn free_path(path: &Path, taken: &HashSet<String>) -> PathBuf {
+    let is_free = |p: &Path| !exists(p) && !taken.contains(&p.to_string_lossy().to_lowercase());
+    if is_free(path) {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} {n}{ext}")))
+        .find(|p| is_free(p))
+        .expect("some number is free")
+}
+
 /// Execute an add: copy files to drive, verify checksums, update manifest.
 /// Returns the checksums of the archived files.
 pub fn execute_add(
     plan: &AddPlan,
     progress: Option<&dyn Progress>,
 ) -> TuckResult<Vec<FileChecksum>> {
-    // Ensure root directory exists (needed when using --prefix)
-    std::fs::create_dir_all(&plan.drive_root).io_context(&plan.drive_root)?;
+    Ok(execute_batch(std::slice::from_ref(plan), progress)?.remove(0).checksums)
+}
 
-    // Remove existing archive if replacing
-    if plan.archive_path.exists() {
-        copy::remove_path(&plan.archive_path)?;
+/// Copy several items as one operation. Either all of them end up checked and
+/// recorded, or none do and the partial copies are removed. Originals are
+/// never touched here.
+pub fn execute_batch(
+    plans: &[AddPlan],
+    progress: Option<&dyn Progress>,
+) -> TuckResult<Vec<ArchiveEntry>> {
+    let Some(first) = plans.first() else { return Ok(Vec::new()) };
+    let root = &first.drive_root;
+    for (i, plan) in plans.iter().enumerate() {
+        if plans.iter().enumerate().any(|(j, other)| i != j && plan.original_path.starts_with(&other.original_path)) {
+            return Err(TuckError::Other(format!("{} was added twice.", plan.original_path.display())));
+        }
     }
-    // Remove existing manifest entry if replacing
-    let mut manifest = Manifest::load(&plan.drive_root)?;
-    if manifest.find_entry(&plan.original_path).is_some() {
-        manifest.remove_entry(&plan.original_path)?;
-        manifest.save(&plan.drive_root)?;
+    // Ensure root directory exists (needed when using --prefix)
+    std::fs::create_dir_all(root).io_context(root)?;
+    drive::check_space(root, plans.iter().map(|p| p.size_bytes).sum())?;
+
+    // Remove older copies that are being replaced
+    let mut manifest = Manifest::load(root)?;
+    for plan in plans {
+        if let Ok(old) = manifest.remove_entry(&plan.original_path) {
+            manifest.save(root)?;
+            if exists(&old.path_on(root)) {
+                copy::remove_path(&old.path_on(root))?;
+            }
+        }
     }
+
+    let mut taken = HashSet::new();
+    let targets: Vec<PathBuf> = plans
+        .iter()
+        .map(|plan| {
+            let path = free_path(&plan.archive_path, &taken);
+            taken.insert(path.to_string_lossy().to_lowercase());
+            path
+        })
+        .collect();
 
     // Write pending marker before starting
     let pending = PendingOperation {
         kind: PendingKind::Add,
-        original_path: plan.original_path.clone(),
-        archive_path: plan.archive_path.clone(),
+        original_path: first.original_path.clone(),
+        archive_path: targets[0].clone(),
+        more_archive_paths: targets[1..].to_vec(),
         started_at: Utc::now(),
     };
-    PendingOperation::write(&plan.drive_root, &pending)?;
+    PendingOperation::write(root, &pending)?;
 
-    // Step 1: List the source. Anything that can't be carried over is an error
-    // here, before a single file is touched.
-    let inv = transfer::inventory(&plan.original_path)?;
+    let result = copy_and_record(plans, &targets, progress);
+    if result.is_err() {
+        // Only partial copies are removed: `targets` were all free above. If
+        // the drive is gone, the marker stays and is dealt with next time.
+        let _ = PendingOperation::cleanup(root, &pending);
+    }
+    result
+}
+
+fn copy_and_record(
+    plans: &[AddPlan],
+    targets: &[PathBuf],
+    progress: Option<&dyn Progress>,
+) -> TuckResult<Vec<ArchiveEntry>> {
+    let root = &plans[0].drive_root;
+    let total: u64 = plans.iter().map(|p| p.size_bytes).sum();
+
+    // Step 1: List the sources. Anything that can't be carried over is an
+    // error here, before a single file is touched.
+    let inventories: Vec<Inventory> =
+        plans.iter().map(|p| transfer::inventory(&p.original_path)).collect::<TuckResult<_>>()?;
 
     // Step 2: Copy, hashing each file as it is read
     if let Some(p) = progress {
-        p.start_phase("Copying to drive", plan.size_bytes);
+        p.start_phase("Copying to drive", total);
     }
-    transfer::create_dirs(&plan.archive_path, &inv, Names::Drive)?;
-    let checksums =
-        transfer::copy_files(&plan.original_path, &plan.archive_path, &inv.files, (Names::Mac, Names::Drive), progress)?;
-    // The manifest is what restore uses for symlinks. Real ones on the drive
-    // are a convenience, and not every drive format supports them.
-    let _ = transfer::create_symlinks(&plan.archive_path, &inv.symlinks, Names::Drive);
-    transfer::set_dir_times(&plan.archive_path, &inv, Names::Drive)?;
-    transfer::flush_drive(&plan.archive_path, &inv.files, Names::Drive)?;
+    let mut jobs = Vec::new();
+    for ((plan, target), inv) in plans.iter().zip(targets).zip(&inventories) {
+        transfer::create_dirs(target, inv, Names::Drive)?;
+        jobs.extend(transfer::copy_jobs(&plan.original_path, target, &inv.files, (Names::Mac, Names::Drive)));
+    }
+    let mut copied = transfer::copy_files(&jobs, progress)?;
+    for (target, inv) in targets.iter().zip(&inventories) {
+        // The manifest is what restore uses for symlinks. Real ones on the
+        // drive are a convenience, and not every drive format supports them.
+        let _ = transfer::create_symlinks(target, &inv.symlinks, Names::Drive);
+        transfer::set_dir_times(target, inv, Names::Drive)?;
+    }
+    transfer::flush_drive(root, &jobs)?;
     if let Some(p) = progress {
         p.finish_phase();
     }
 
-    // Step 3: Read the copy back from the drive and compare
+    // Step 3: Read the copies back from the drive and compare
     if let Some(p) = progress {
-        p.start_phase("Verifying copy", plan.size_bytes);
+        p.start_phase("Verifying copy", total);
     }
-    transfer::verify_files(&plan.archive_path, &checksums, Names::Drive, progress)?;
+    let checks: Vec<(PathBuf, &FileChecksum)> = jobs.iter().map(|j| j.dst.clone()).zip(&copied).collect();
+    transfer::verify_paths(&checks, progress)?;
     if let Some(p) = progress {
         p.finish_phase();
     }
 
     // Step 4: If anything was saved, added or removed meanwhile, the copy is
     // already out of date and the original must not be deleted.
-    if transfer::inventory(&plan.original_path)? != inv {
-        return Err(TuckError::Other(format!(
-            "{} changed while it was being copied. Nothing was deleted. Close any apps using it and try again.",
-            plan.original_path.display()
-        )));
+    for (plan, inv) in plans.iter().zip(&inventories) {
+        if transfer::inventory(&plan.original_path)? != *inv {
+            return Err(TuckError::Other(format!(
+                "{} changed while it was being copied. Nothing was deleted. Close any apps using it and try again.",
+                plan.original_path.display()
+            )));
+        }
+    }
+    if progress.is_some_and(|p| p.cancelled()) {
+        return Err(TuckError::Cancelled);
     }
 
-    // Step 5: Update manifest with destination checksums
-    let entry = ArchiveEntry {
-        original_path: plan.original_path.clone(),
-        is_directory: plan.is_directory,
-        archived_at: Utc::now(),
-        size_bytes: plan.size_bytes,
-        checksums: checksums.clone(),
-        drive_name: plan.drive_name.clone(),
-        symlinks: inv.symlinks,
-    };
+    // Step 5: Record everything in the manifest
+    let mut manifest = Manifest::load(root)?;
+    let mut entries = Vec::new();
+    for ((plan, target), inv) in plans.iter().zip(targets).zip(inventories) {
+        let rest = copied.split_off(inv.files.len());
+        let entry = ArchiveEntry {
+            original_path: plan.original_path.clone(),
+            is_directory: plan.is_directory,
+            archived_at: Utc::now(),
+            size_bytes: plan.size_bytes,
+            checksums: std::mem::replace(&mut copied, rest),
+            drive_name: plan.drive_name.clone(),
+            symlinks: inv.symlinks,
+            location: target.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned()),
+        };
+        manifest.add_entry(entry.clone())?;
+        entries.push(entry);
+    }
+    manifest.save(root)?;
 
-    let mut manifest = Manifest::load(&plan.drive_root)?;
-    manifest.add_entry(entry)?;
-    manifest.save(&plan.drive_root)?;
+    // Clear pending marker: operation completed successfully
+    PendingOperation::clear(root)?;
+    Ok(entries)
+}
 
-    // Clear pending marker — operation completed successfully
-    PendingOperation::clear(&plan.drive_root)?;
-
-    Ok(checksums)
+/// Drop the record of an item whose copy on the drive is gone, for example
+/// because it was deleted in Finder. Refuses if the copy is still there.
+pub fn forget_missing(original_path: &Path, drive: &DriveInfo) -> TuckResult<()> {
+    let mut manifest = Manifest::load(&drive.root_path)?;
+    let entry = manifest.remove_entry(original_path)?;
+    let path = entry.path_on(&drive.root_path);
+    if exists(&path) {
+        return Err(TuckError::AlreadyExists(path));
+    }
+    manifest.save(&drive.root_path)
 }
 
 /// Check whether a path that is already on the drive is still identical to its
@@ -192,7 +307,7 @@ pub fn matches_archive(
         return Ok(false);
     }
 
-    let archive_path = archive_path_on_drive(&drive.root_path, &original);
+    let archive_path = entry.path_on(&drive.root_path);
     for (phase, root, names) in [
         ("Checking the original", &original, Names::Mac),
         ("Checking the copy", &archive_path, Names::Drive),

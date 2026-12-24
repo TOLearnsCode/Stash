@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::checksum;
-use crate::drive::{archive_path_on_drive, drive_name, DriveInfo};
+use crate::drive::{drive_name, DriveInfo};
 use crate::error::{TuckError, TuckResult};
 use crate::manifest::{ArchiveEntry, Manifest};
 use crate::progress::Progress;
@@ -34,7 +34,7 @@ pub fn verify_entry(
     drive: &DriveInfo,
     progress: Option<&dyn Progress>,
 ) -> TuckResult<VerifyResult> {
-    let archive_base = archive_path_on_drive(&drive.root_path, &entry.original_path);
+    let archive_base = entry.path_on(&drive.root_path);
     let mut passed = 0;
     let mut failed = Vec::new();
 

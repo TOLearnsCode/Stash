@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use tuck_core::archive::{delete_local, execute_add, matches_archive, plan_add};
+use tuck_core::archive::{delete_local, execute_add, execute_batch, forget_missing, matches_archive, plan_add, plan_add_to};
 use tuck_core::drive::DriveInfo;
 use tuck_core::manifest::Manifest;
 use tuck_core::pending::PendingOperation;
@@ -79,8 +79,7 @@ fn corrupt_archive_is_caught_and_local_files_survive_cleanup() {
     fs::write(plan.archive_path.join("a.txt"), "bad").unwrap();
     assert!(execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).is_err());
     let root = &t.drive.root_path;
-    let op = PendingOperation::load(root).unwrap().unwrap();
-    PendingOperation::cleanup(root, &op).unwrap();
+    assert!(PendingOperation::load(root).unwrap().is_none(), "a failed restore cleans up after itself");
     assert_eq!(fs::read_to_string(t.src.join("a.txt")).unwrap(), "aaa");
     assert!(plan.archive_path.exists());
     assert_eq!(Manifest::load(root).unwrap().entries.len(), 1);
@@ -185,4 +184,108 @@ fn scan_sorts_files_into_the_right_groups() {
     let old = run(0).old;
     assert_eq!(old.len(), 3, "{old:?}");
     assert!(old.iter().all(|i| i.path.parent() == Some(&home.join("Downloads"))));
+}
+
+struct StopDuring(&'static str, std::cell::Cell<bool>);
+impl Progress for StopDuring {
+    fn start_phase(&self, phase: &str, _: u64) {
+        self.1.set(phase == self.0);
+    }
+    fn advance(&self, _: u64) {}
+    fn finish_phase(&self) {}
+    fn cancelled(&self) -> bool {
+        self.1.get()
+    }
+}
+
+#[test]
+fn stopping_leaves_everything_as_it_was() {
+    let t = setup();
+    let root = &t.drive.root_path;
+    let before = inventory(&t.src).unwrap();
+    let plan = plan_add(&t.src, &t.drive, false).unwrap();
+    for phase in ["Copying to drive", "Verifying copy"] {
+        let err = execute_add(&plan, Some(&StopDuring(phase, false.into()))).unwrap_err();
+        assert!(matches!(err, tuck_core::error::TuckError::Cancelled), "{err}");
+        assert_eq!(inventory(&t.src).unwrap(), before);
+        assert!(!plan.archive_path.exists());
+        assert!(PendingOperation::load(root).unwrap().is_none());
+        assert!(Manifest::load(root).unwrap().entries.is_empty());
+    }
+    execute_add(&plan, None).unwrap();
+    delete_local(&t.src).unwrap();
+    for phase in ["Restoring files", "Verifying restored files"] {
+        let restore = plan_restore(&t.src, &t.drive).unwrap();
+        assert!(execute_restore(&restore, false, Some(&StopDuring(phase, false.into()))).is_err());
+        assert!(!t.src.exists());
+        assert_eq!(fs::read_dir(t.src.parent().unwrap()).unwrap().count(), 0, "no partial files");
+        assert_eq!(Manifest::load(root).unwrap().entries.len(), 1);
+    }
+    execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).unwrap();
+    assert_eq!(inventory(&t.src).unwrap().files, before.files);
+}
+
+#[test]
+fn a_batch_goes_into_its_folder_without_replacing_anything() {
+    let t = setup();
+    let root = &t.drive.root_path;
+    let base = t.src.parent().unwrap();
+    // Two files with one name, and somebody's own file already in the folder.
+    for dir in ["one", "two"] {
+        fs::create_dir(base.join(dir)).unwrap();
+        fs::write(base.join(dir).join("a.txt"), dir).unwrap();
+    }
+    fs::create_dir(root.join("Uni")).unwrap();
+    fs::write(root.join("Uni/a.txt"), "theirs").unwrap();
+    let paths = [base.join("one/a.txt"), base.join("two/a.txt"), t.src.clone()];
+    let plans: Vec<_> = paths.iter().map(|p| plan_add_to(p, &t.drive, false, Some("Uni")).unwrap()).collect();
+    let entries = execute_batch(&plans, None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("Uni/a.txt")).unwrap(), "theirs");
+    let places: Vec<_> = entries.iter().map(|e| e.location.clone().unwrap()).collect();
+    assert_eq!(places, ["Uni/a 2.txt", "Uni/a 3.txt", "Uni/proj"]);
+    let before = inventory(&t.src).unwrap();
+    for p in &paths {
+        assert!(matches_archive(p, &t.drive, None).unwrap());
+        assert!(plan_add_to(p, &t.drive, false, None).is_err(), "already there, wherever it is");
+        delete_local(p).unwrap();
+        execute_restore(&plan_restore(p, &t.drive).unwrap(), false, None).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "two");
+    assert_eq!(inventory(&t.src).unwrap().files, before.files);
+    assert_eq!(fs::read_dir(root.join("Uni")).unwrap().count(), 1, "only their file is left");
+}
+
+#[test]
+fn a_failed_batch_removes_all_its_copies_and_nothing_else() {
+    let t = setup();
+    let root = &t.drive.root_path;
+    let other = t.src.parent().unwrap().join("other");
+    fs::write(&other, "x").unwrap();
+    let plans = vec![plan_add_to(&other, &t.drive, false, Some("Uni")).unwrap(), plan_add_to(&t.src, &t.drive, false, Some("Uni")).unwrap()];
+    fs::create_dir(root.join("Uni")).unwrap();
+    fs::write(root.join("Uni/keep"), "keep").unwrap();
+    assert!(execute_batch(&plans, Some(&EditDuringVerify(t.src.join("a.txt")))).is_err());
+    let left: Vec<_> = fs::read_dir(root.join("Uni")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["keep"]);
+    assert!(other.exists() && t.src.exists());
+}
+
+#[test]
+fn bad_folder_names_are_refused() {
+    let t = setup();
+    for name in ["", "..", "a/../b", "/etc", ".hidden", "a:b", "a//b", " "] {
+        assert!(plan_add_to(&t.src, &t.drive, false, Some(name)).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn only_missing_copies_can_be_forgotten() {
+    let t = setup();
+    let plan = plan_add(&t.src, &t.drive, false).unwrap();
+    execute_add(&plan, None).unwrap();
+    assert!(forget_missing(&t.src, &t.drive).is_err());
+    assert_eq!(Manifest::load(&t.drive.root_path).unwrap().entries.len(), 1);
+    fs::remove_dir_all(&plan.archive_path).unwrap();
+    forget_missing(&t.src, &t.drive).unwrap();
+    assert!(Manifest::load(&t.drive.root_path).unwrap().entries.is_empty());
 }

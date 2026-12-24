@@ -1,6 +1,6 @@
 name: TuckApp
 options:
-  bundleIdPrefix: com.legendword
+  bundleIdPrefix: com.tolearnscode
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
@@ -15,10 +15,10 @@ targets:
       - path: Generated
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.legendword.TuckApp
-        PRODUCT_NAME: Tuck
+        PRODUCT_BUNDLE_IDENTIFIER: com.tolearnscode.stash
+        PRODUCT_NAME: Stash
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "0.3.0"
+        MARKETING_VERSION: "0.4.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.utilities"
         SWIFT_VERSION: "5.10"
@@ -32,3 +32,8 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_NSDesktopFolderUsageDescription: "Stash needs to read the files you choose to move, and to put them back."
+        INFOPLIST_KEY_NSDocumentsFolderUsageDescription: "Stash needs to read the files you choose to move, and to put them back."
+        INFOPLIST_KEY_NSDownloadsFolderUsageDescription: "Stash needs to read the files you choose to move, and to put them back."
+        INFOPLIST_KEY_NSRemovableVolumesUsageDescription: "Stash needs to read the files you choose to move, and to put them back."
+        INFOPLIST_KEY_NSNetworkVolumesUsageDescription: "Stash needs to read the files you choose to move, and to put them back."

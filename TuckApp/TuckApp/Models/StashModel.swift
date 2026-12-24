@@ -1,0 +1,384 @@
+import AppKit
+import SwiftUI
+
+/// Something waiting to be moved.
+struct QueueItem: Identifiable, Equatable {
+    let path: String
+    let isDirectory: Bool
+    let inICloud: Bool
+    /// Nil while it is being worked out.
+    var size: UInt64?
+
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var place: String { Places.name(of: (path as NSString).deletingLastPathComponent) }
+}
+
+/// Where on the drive the queue goes.
+enum Destination: Hashable {
+    case same, sorted, folder(String), new
+}
+
+struct Problem {
+    let title: String
+    let message: String
+}
+
+@MainActor @Observable
+final class StashModel {
+    enum Screen { case add, check, moving, done, drive }
+
+    var screen = Screen.add
+    var drives: [FfiDriveInfo] = []
+    var drive: FfiDriveInfo?
+    var entries: [FfiArchiveEntry] = []
+    /// Folders already on the drive that files can go into.
+    var driveFolders: [String] = []
+    var queue: [QueueItem] = []
+    var destination = Destination.same
+    var newFolderName = ""
+    var keepOriginals = true
+    var progress: ProgressReporter?
+    var problem: Problem?
+    var pending: FfiPendingOperation?
+    /// Shown on the drive screen after something was put back.
+    var message = ""
+    /// What the finished screen says.
+    var finished = (title: "", text: "", speed: "")
+
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    init() {
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshDrives() }
+            })
+        }
+    }
+
+    // MARK: Drives
+
+    func refreshDrives() {
+        guard screen != .moving else { return }
+        do {
+            // Installers mount as read-only drives. They are no use here.
+            drives = try listDrives().filter { drive in
+                let values = try? URL(fileURLWithPath: drive.mountPath).resourceValues(forKeys: [.volumeIsReadOnlyKey])
+                return values?.volumeIsReadOnly != true
+            }
+        } catch {
+            show(error, title: "Couldn't Look for Drives")
+        }
+        let wanted = drive?.name ?? UserDefaults.standard.string(forKey: "drive")
+        choose(drives.first { $0.name == wanted } ?? drives.first)
+    }
+
+    func choose(_ new: FfiDriveInfo?) {
+        if new?.name != drive?.name {
+            destination = .same
+            message = ""
+        }
+        drive = new
+        if let new { UserDefaults.standard.set(new.name, forKey: "drive") }
+        loadDrive()
+    }
+
+    func loadDrive() {
+        guard let drive else {
+            entries = []
+            driveFolders = []
+            pending = nil
+            return
+        }
+        do {
+            pending = try loadPending(driveRoot: drive.rootPath)
+            entries = try loadManifestEntries(driveRoot: drive.rootPath)
+        } catch {
+            show(error, title: "Couldn't Read the Drive")
+        }
+        let contents = try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: drive.rootPath), includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+        driveFolders = (contents ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true && $0.lastPathComponent != "Users" }
+            .map(\.lastPathComponent)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func cleanUpPending() {
+        guard let drive else { return }
+        do {
+            try cleanupPending(driveRoot: drive.rootPath)
+            loadDrive()
+        } catch {
+            show(error, title: "Couldn't Clean Up")
+        }
+    }
+
+    var driveFree: String {
+        guard let drive, let values = try? URL(fileURLWithPath: drive.mountPath).resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+              let free = values.volumeAvailableCapacity else { return "" }
+        return "\(formatBytes(UInt64(max(0, free)))) free"
+    }
+
+    private var macFree: String {
+        let values = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return formatBytes(UInt64(max(0, values?.volumeAvailableCapacityForImportantUsage ?? 0)))
+    }
+
+    // MARK: Choosing files
+
+    func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        panel.message = "Choose the files and folders to move"
+        if panel.runModal() == .OK { add(panel.urls) }
+    }
+
+    func add(_ urls: [URL]) {
+        guard screen != .moving else { return }
+        screen = .add
+        for url in urls where url.isFileURL {
+            let path = url.resolvingSymlinksInPath().path
+            // A folder already covers everything inside it.
+            if queue.contains(where: { path == $0.path || path.hasPrefix($0.path + "/") }) { continue }
+            queue.removeAll { $0.path.hasPrefix(path + "/") }
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { continue }
+            queue.append(QueueItem(path: path, isDirectory: isDirectory.boolValue, inICloud: syncedByIcloud(path: path)))
+            Task.detached {
+                let size = try? pathSize(path: path)
+                await MainActor.run {
+                    if let i = self.queue.firstIndex(where: { $0.path == path }) { self.queue[i].size = size ?? 0 }
+                }
+            }
+        }
+    }
+
+    func remove(_ item: QueueItem) {
+        queue.removeAll { $0.id == item.id }
+    }
+
+    var totalSize: UInt64 { queue.reduce(0) { $0 + ($1.size ?? 0) } }
+
+    var newFolderProblem: String? {
+        let name = newFolderName.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { return "Give the folder a name." }
+        if name.hasPrefix(".") || name.contains(where: { "/:\\".contains($0) }) { return "Use a name without / : \\ or a dot at the start." }
+        return nil
+    }
+
+    /// The folder on the drive for each queued item. Nil mirrors the Mac.
+    func folders() -> [String?] {
+        switch destination {
+        case .same: return queue.map { _ in nil }
+        case .folder(let name): return queue.map { _ in name }
+        case .new: return queue.map { _ in newFolderName.trimmingCharacters(in: .whitespaces) }
+        case .sorted: return sortItems(items: queue.map { FfiSortItem(name: $0.name, isDirectory: $0.isDirectory) })
+        }
+    }
+
+    // MARK: Moving
+
+    func start() {
+        guard let drive, !queue.isEmpty else { return }
+        let jobs = zip(queue.map(\.path), folders()).map { (path: $0, folder: $1) }
+        let keep = keepOriginals
+        let total = totalSize
+        let reporter = begin()
+        Task.detached {
+            do {
+                let started = Date()
+                let kept = try Self.move(jobs, to: drive, keep: keep, reporter: reporter)
+                let speed = Self.speed(total, since: started)
+                await Self.showFinish(reporter)
+                await MainActor.run {
+                    self.queue = []
+                    self.destination = .same
+                    self.newFolderName = ""
+                    self.finished = (
+                        kept ? "Copied" : "Moved",
+                        kept ? "Your originals are still on your Mac." : "Your Mac now has \(self.macFree) free.",
+                        speed
+                    )
+                    self.end(.done)
+                }
+            } catch {
+                await MainActor.run {
+                    self.end(.check)
+                    self.show(error, title: "Nothing Was Moved")
+                }
+            }
+        }
+    }
+
+    /// Returns whether the originals were kept.
+    nonisolated private static func move(_ jobs: [(path: String, folder: String?)], to drive: FfiDriveInfo, keep: Bool, reporter: ProgressReporter) throws -> Bool {
+        var plans: [FfiAddPlan] = []
+        var copiedBefore: [String] = []
+        for job in jobs {
+            do {
+                plans.append(try planAdd(path: job.path, drive: drive, folder: job.folder))
+            } catch FfiTuckError.AlreadyExists {
+                copiedBefore.append(job.path)
+            }
+        }
+        // Copied earlier with the originals kept. If both are still the same,
+        // there is nothing to copy. Checked first, so a problem stops everything.
+        for path in copiedBefore where try !matchesArchive(path: path, drive: drive, progress: reporter) {
+            let name = (path as NSString).lastPathComponent
+            throw FfiTuckError.Other(message: "A different version of \(name) is already on the drive. Rename yours to keep both.")
+        }
+        if !plans.isEmpty { try executeBatch(plans: plans, progress: reporter) }
+        if keep || reporter.isCancelled() { return true }
+
+        reporter.tidy()
+        var stuck: [String] = []
+        for path in plans.map(\.originalPath) + copiedBefore {
+            do { try deleteLocal(path: path) } catch { stuck.append((path as NSString).lastPathComponent) }
+        }
+        if !stuck.isEmpty {
+            throw LeftBehind(names: stuck)
+        }
+        return false
+    }
+
+    func putBack(_ entry: FfiArchiveEntry) {
+        guard let drive else { return }
+        let reporter = begin()
+        Task.detached {
+            do {
+                let started = Date()
+                try restoreItem(path: entry.originalPath, drive: drive, progress: reporter)
+                let speed = Self.speed(entry.sizeBytes, since: started)
+                await Self.showFinish(reporter)
+                await MainActor.run {
+                    self.message = "\(entry.name) is back in \(entry.originalPlace). \(speed)."
+                    self.end(.drive)
+                }
+            } catch {
+                await MainActor.run {
+                    self.end(.drive)
+                    self.show(error, title: "Couldn't Put It Back")
+                }
+            }
+        }
+    }
+
+    func forget(_ entry: FfiArchiveEntry) {
+        guard let drive else { return }
+        do {
+            try forgetMissing(path: entry.originalPath, drive: drive)
+            loadDrive()
+        } catch {
+            show(error, title: "Couldn't Remove It From the List")
+        }
+    }
+
+    private func begin() -> ProgressReporter {
+        let reporter = ProgressReporter()
+        progress = reporter
+        message = ""
+        screen = .moving
+        return reporter
+    }
+
+    private func end(_ next: Screen) {
+        progress = nil
+        screen = next
+        refreshDrives()
+    }
+
+    /// Leaves the last frame up long enough to be read.
+    nonisolated private static func showFinish(_ reporter: ProgressReporter) async {
+        reporter.finish()
+        try? await Task.sleep(for: .seconds(1.9))
+    }
+
+    nonisolated private static func speed(_ bytes: UInt64, since started: Date) -> String {
+        let seconds = max(Date().timeIntervalSince(started), 0.001)
+        return String(format: "%@ in %.1f seconds, %.0f MB a second", formatBytes(bytes), seconds, Double(bytes) / 1_000_000 / seconds)
+    }
+
+    // MARK: Problems
+
+    private struct LeftBehind: Error { let names: [String] }
+
+    private func show(_ error: Error, title: String) {
+        if let left = error as? LeftBehind {
+            let names = left.names.prefix(3).joined(separator: ", ")
+            problem = Problem(title: "Copied, but Not Everything Was Deleted", message: "Everything is safely on the drive. These originals couldn't be deleted from your Mac: \(names).")
+            queue = []
+            screen = .drive
+            return
+        }
+        guard let message = describe(error) else { return }
+        problem = Problem(title: title, message: message)
+    }
+
+    /// Nil when there is nothing to tell: the person pressed Stop.
+    private func describe(_ error: Error) -> String? {
+        guard let error = error as? FfiTuckError else { return error.localizedDescription }
+        func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+        switch error {
+        case let .Io(message, path):
+            return "Couldn't read or write \(name(path)). \(message)"
+        case let .DriveNotConnected(name):
+            return "\(name) isn't connected."
+        case .NoDriveSpecified, .NoDriveFound:
+            return "No external drive was found. Plug one in."
+        case .MultipleDrivesFound:
+            return "More than one drive is connected. Choose one at the top."
+        case let .PathNotFound(path):
+            return "\(name(path)) couldn't be found."
+        case let .NotArchived(path):
+            return "\(name(path)) isn't on this drive."
+        case let .AlreadyExists(path):
+            return "\(name(path)) already exists."
+        case let .InsufficientSpace(_, needed, available):
+            return "Not enough space. It needs \(needed) and there is \(available) free."
+        case let .ChecksumMismatch(path, _, _):
+            return "\(name(path)) didn't match after copying, so nothing was deleted. Check the drive and cable, then try again."
+        case let .Manifest(message):
+            return "Stash's record on the drive couldn't be read. \(message)"
+        case .Cancelled:
+            return nil
+        case let .Other(message):
+            return message
+        }
+    }
+}
+
+extension FfiArchiveEntry: Identifiable {
+    public var id: String { originalPath }
+    var name: String { (drivePath as NSString).lastPathComponent }
+    var originalPlace: String { Places.name(of: (originalPath as NSString).deletingLastPathComponent) }
+    var isAlsoOnMac: Bool { FileManager.default.fileExists(atPath: originalPath) }
+
+    func folder(on drive: FfiDriveInfo) -> String {
+        let parent = (drivePath as NSString).deletingLastPathComponent
+        let inside = parent.hasPrefix(drive.rootPath) ? String(parent.dropFirst(drive.rootPath.count)) : parent
+        // Mirrored paths start with /Users/<name>, which means nothing to people.
+        return inside.hasPrefix("/Users/") ? Places.name(of: inside) : Places.joined(inside)
+    }
+}
+
+/// Short names for folders: "Documents / Uni" instead of a full path.
+enum Places {
+    static func name(of path: String) -> String {
+        let parts = path.split(separator: "/")
+        guard parts.first == "Users", parts.count >= 2 else { return joined(path) }
+        return parts.count == 2 ? "Home folder" : parts.dropFirst(2).joined(separator: " / ")
+    }
+
+    static func joined(_ path: String) -> String {
+        let parts = path.split(separator: "/")
+        return parts.isEmpty ? "Main folder" : parts.joined(separator: " / ")
+    }
+}
+
+func formatBytes(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}

@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use tuck_core::archive::AddPlan;
 use tuck_core::drive::DriveInfo;
-use tuck_core::manifest::{ArchiveEntry, FileChecksum};
-use tuck_core::restore::RestorePlan;
+use tuck_core::manifest::ArchiveEntry;
 
 // --- DriveInfo ---
 
@@ -34,46 +33,33 @@ impl From<FfiDriveInfo> for DriveInfo {
     }
 }
 
-// --- FileChecksum ---
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiFileChecksum {
-    pub relative_path: String,
-    pub hash: String,
-    pub size_bytes: u64,
-}
-
-impl From<FileChecksum> for FfiFileChecksum {
-    fn from(c: FileChecksum) -> Self {
-        FfiFileChecksum {
-            relative_path: c.relative_path,
-            hash: c.hash,
-            size_bytes: c.size_bytes,
-        }
-    }
-}
-
 // --- ArchiveEntry ---
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiArchiveEntry {
     pub original_path: String,
+    /// Where the copy is, in full.
+    pub drive_path: String,
+    /// The copy on the drive is gone, for example deleted in Finder.
+    pub missing: bool,
     pub is_directory: bool,
     pub archived_at: i64,
     pub size_bytes: u64,
-    pub checksums: Vec<FfiFileChecksum>,
-    pub drive_name: String,
+    pub file_count: u64,
 }
 
-impl From<ArchiveEntry> for FfiArchiveEntry {
-    fn from(e: ArchiveEntry) -> Self {
+impl FfiArchiveEntry {
+    pub fn new(e: &ArchiveEntry, root: &std::path::Path) -> Self {
+        let path = e.path_on(root);
+        let missing = matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         FfiArchiveEntry {
             original_path: e.original_path.to_string_lossy().into_owned(),
+            drive_path: path.to_string_lossy().into_owned(),
+            missing,
             is_directory: e.is_directory,
             archived_at: e.archived_at.timestamp(),
             size_bytes: e.size_bytes,
-            checksums: e.checksums.into_iter().map(Into::into).collect(),
-            drive_name: e.drive_name,
+            file_count: e.checksums.len() as u64,
         }
     }
 }
@@ -146,25 +132,10 @@ impl From<tuck_core::pending::PendingOperation> for FfiPendingOperation {
     }
 }
 
-// --- RestorePlan ---
+// --- Sorting ---
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiRestorePlan {
-    pub original_path: String,
-    pub archive_path: String,
-    pub drive_root: String,
-    pub entry: FfiArchiveEntry,
-    pub local_exists: bool,
-}
-
-impl From<RestorePlan> for FfiRestorePlan {
-    fn from(p: RestorePlan) -> Self {
-        FfiRestorePlan {
-            original_path: p.original_path.to_string_lossy().into_owned(),
-            archive_path: p.archive_path.to_string_lossy().into_owned(),
-            drive_root: p.drive_root.to_string_lossy().into_owned(),
-            entry: p.entry.into(),
-            local_exists: p.local_exists,
-        }
-    }
+pub struct FfiSortItem {
+    pub name: String,
+    pub is_directory: bool,
 }

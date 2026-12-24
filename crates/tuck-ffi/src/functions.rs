@@ -9,9 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{
-    FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiFileChecksum, FfiPendingOperation, FfiRestorePlan,
-};
+use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiSortItem};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -30,25 +28,54 @@ pub fn resolve_drive(
         .map_err(Into::into)
 }
 
+/// `folder` is a folder on the drive, or None to mirror the original path.
 #[uniffi::export]
-pub fn plan_add(path: String, drive: FfiDriveInfo, force: bool) -> Result<FfiAddPlan, FfiTuckError> {
-    let drive_info: tuck_core::drive::DriveInfo = drive.into();
-    archive::plan_add(Path::new(&path), &drive_info, force)
+pub fn plan_add(path: String, drive: FfiDriveInfo, folder: Option<String>) -> Result<FfiAddPlan, FfiTuckError> {
+    archive::plan_add_to(Path::new(&path), &drive.into(), false, folder.as_deref())
         .map(Into::into)
         .map_err(Into::into)
 }
 
+/// Copies all of them or none. Originals are not touched.
 #[uniffi::export]
-pub fn execute_add(
-    plan: FfiAddPlan,
-    progress: Option<Box<dyn FfiProgress>>,
-) -> Result<Vec<FfiFileChecksum>, FfiTuckError> {
-    let core_plan: tuck_core::archive::AddPlan = plan.into();
+pub fn execute_batch(plans: Vec<FfiAddPlan>, progress: Option<Box<dyn FfiProgress>>) -> Result<(), FfiTuckError> {
+    let plans: Vec<archive::AddPlan> = plans.into_iter().map(Into::into).collect();
     let bridge = progress.map(ProgressBridge::new);
     let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
-    archive::execute_add(&core_plan, progress_ref)
-        .map(|v| v.into_iter().map(Into::into).collect())
-        .map_err(Into::into)
+    archive::execute_batch(&plans, progress_ref).map(|_| ()).map_err(Into::into)
+}
+
+/// The folder for each item, in order. None for folders, which are never sorted.
+#[uniffi::export]
+pub fn sort_items(items: Vec<FfiSortItem>) -> Vec<Option<String>> {
+    let items: Vec<(String, bool)> = items.into_iter().map(|i| (i.name, i.is_directory)).collect();
+    tuck_core::sort::sort_items(&items)
+}
+
+#[uniffi::export]
+pub fn path_size(path: String) -> Result<u64, FfiTuckError> {
+    tuck_core::copy::path_size(Path::new(&path)).map_err(Into::into)
+}
+
+/// Best guess at whether deleting this also deletes it from iCloud.
+#[uniffi::export]
+pub fn synced_by_icloud(path: String) -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    tuck_core::protect::synced_by_icloud(Path::new(&path), home.as_deref())
+}
+
+#[uniffi::export]
+pub fn forget_missing(path: String, drive: FfiDriveInfo) -> Result<(), FfiTuckError> {
+    archive::forget_missing(Path::new(&path), &drive.into()).map_err(Into::into)
+}
+
+/// Puts an item back where it came from and removes the copy on the drive.
+#[uniffi::export]
+pub fn restore_item(path: String, drive: FfiDriveInfo, progress: Option<Box<dyn FfiProgress>>) -> Result<(), FfiTuckError> {
+    let plan = restore::plan_restore(Path::new(&path), &drive.into()).map_err(FfiTuckError::from)?;
+    let bridge = progress.map(ProgressBridge::new);
+    let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
+    restore::execute_restore(&plan, false, progress_ref).map_err(Into::into)
 }
 
 /// True if the path is already on the drive and both copies are identical.
@@ -70,36 +97,9 @@ pub fn delete_local(path: String) -> Result<(), FfiTuckError> {
 }
 
 #[uniffi::export]
-pub fn plan_restore(path: String, drive: FfiDriveInfo) -> Result<FfiRestorePlan, FfiTuckError> {
-    let drive_info: tuck_core::drive::DriveInfo = drive.into();
-    restore::plan_restore(Path::new(&path), &drive_info)
-        .map(Into::into)
-        .map_err(Into::into)
-}
-
-#[uniffi::export]
-pub fn execute_restore(
-    plan: FfiRestorePlan,
-    keep_archive: bool,
-    progress: Option<Box<dyn FfiProgress>>,
-) -> Result<(), FfiTuckError> {
-    let entry: tuck_core::manifest::ArchiveEntry = archive_entry_from_ffi(&plan.entry);
-    let core_plan = tuck_core::restore::RestorePlan {
-        original_path: plan.original_path.into(),
-        archive_path: plan.archive_path.into(),
-        drive_root: plan.drive_root.into(),
-        entry,
-        local_exists: plan.local_exists,
-    };
-    let bridge = progress.map(ProgressBridge::new);
-    let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
-    restore::execute_restore(&core_plan, keep_archive, progress_ref).map_err(Into::into)
-}
-
-#[uniffi::export]
 pub fn load_manifest_entries(drive_root: String) -> Result<Vec<FfiArchiveEntry>, FfiTuckError> {
     let manifest = Manifest::load(Path::new(&drive_root)).map_err(FfiTuckError::from)?;
-    Ok(manifest.entries.into_iter().map(Into::into).collect())
+    Ok(manifest.entries.iter().map(|e| FfiArchiveEntry::new(e, Path::new(&drive_root))).collect())
 }
 
 #[uniffi::export]
@@ -116,28 +116,4 @@ pub fn cleanup_pending(drive_root: String) -> Result<(), FfiTuckError> {
         PendingOperation::cleanup(Path::new(&drive_root), &op).map_err(FfiTuckError::from)?;
     }
     Ok(())
-}
-
-/// Convert an FfiArchiveEntry back to a core ArchiveEntry.
-fn archive_entry_from_ffi(e: &FfiArchiveEntry) -> tuck_core::manifest::ArchiveEntry {
-    use chrono::{DateTime, Utc};
-    tuck_core::manifest::ArchiveEntry {
-        original_path: e.original_path.clone().into(),
-        is_directory: e.is_directory,
-        archived_at: DateTime::<Utc>::from_timestamp(e.archived_at, 0)
-            .unwrap_or_else(|| Utc::now()),
-        size_bytes: e.size_bytes,
-        checksums: e
-            .checksums
-            .iter()
-            .map(|c| tuck_core::manifest::FileChecksum {
-                relative_path: c.relative_path.clone(),
-                hash: c.hash.clone(),
-                size_bytes: c.size_bytes, mode: None,
-            })
-            .collect(),
-        drive_name: e.drive_name.clone(),
-        // The app never sees these; execute_restore reads them from the drive.
-        symlinks: Vec::new(),
-    }
 }

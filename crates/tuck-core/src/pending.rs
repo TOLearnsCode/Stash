@@ -25,6 +25,9 @@ pub struct PendingOperation {
     pub original_path: PathBuf,
     /// The path on the drive (for add: destination being written; for restore: source).
     pub archive_path: PathBuf,
+    /// The other destinations, when several items are copied together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_archive_paths: Vec<PathBuf>,
     /// When this operation started.
     pub started_at: DateTime<Utc>,
 }
@@ -70,8 +73,10 @@ impl PendingOperation {
         match op.kind {
             PendingKind::Add => {
                 // Interrupted add: remove partial copy on the drive
-                if op.archive_path.exists() {
-                    copy::remove_path(&op.archive_path)?;
+                for path in std::iter::once(&op.archive_path).chain(&op.more_archive_paths) {
+                    if path.symlink_metadata().is_ok() {
+                        copy::remove_path(path)?;
+                    }
                 }
             }
             PendingKind::Restore => {
@@ -100,6 +105,7 @@ mod tests {
             kind: PendingKind::Add,
             original_path: PathBuf::from("/Users/test/file.txt"),
             archive_path: PathBuf::from("/Volumes/Drive/Users/test/file.txt"),
+            more_archive_paths: Vec::new(),
             started_at: Utc::now(),
         };
         PendingOperation::write(dir.path(), &op).unwrap();
@@ -122,6 +128,7 @@ mod tests {
             kind: PendingKind::Add,
             original_path: PathBuf::from("/test"),
             archive_path: PathBuf::from("/drive/test"),
+            more_archive_paths: Vec::new(),
             started_at: Utc::now(),
         };
         PendingOperation::write(dir.path(), &op).unwrap();
@@ -141,6 +148,7 @@ mod tests {
             kind: PendingKind::Add,
             original_path: PathBuf::from("/Users/test/file.txt"),
             archive_path: partial.clone(),
+            more_archive_paths: Vec::new(),
             started_at: Utc::now(),
         };
         PendingOperation::write(dir.path(), &op).unwrap();
@@ -160,6 +168,7 @@ mod tests {
             kind: PendingKind::Restore,
             original_path: partial_local.clone(),
             archive_path: PathBuf::from("/Volumes/Drive/test"),
+            more_archive_paths: Vec::new(),
             started_at: Utc::now(),
         };
         PendingOperation::write(dir.path(), &op).unwrap();

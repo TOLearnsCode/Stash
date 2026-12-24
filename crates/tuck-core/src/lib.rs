@@ -10,6 +10,7 @@ pub mod progress;
 pub mod protect;
 pub mod restore;
 pub mod scan;
+pub mod sort;
 pub mod transfer;
 pub mod update;
 pub mod verify;

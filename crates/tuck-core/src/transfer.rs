@@ -108,6 +108,9 @@ fn worker_count() -> usize {
         .clamp(1, 8)
 }
 
+/// Called with the bytes just done. An error means: stop now.
+pub(crate) type Tick<'a> = dyn Fn(u64) -> TuckResult<()> + 'a;
+
 enum Report {
     File(String),
     Bytes(u64),
@@ -132,7 +135,7 @@ pub(crate) fn run_parallel<T, R, F>(
 where
     T: Sync,
     R: Send,
-    F: Fn(&T, &dyn Fn(u64)) -> TuckResult<R> + Sync,
+    F: Fn(&T, &Tick) -> TuckResult<R> + Sync,
 {
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -148,6 +151,7 @@ where
             scope.spawn(move || {
                 let report = |bytes: u64| {
                     let _ = tx.send(Report::Bytes(bytes));
+                    if stop.load(Ordering::Relaxed) { Err(TuckError::Cancelled) } else { Ok(()) }
                 };
                 while !stop.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
@@ -156,8 +160,10 @@ where
                     match work(item, &report) {
                         Ok(r) => results.lock().unwrap().push((i, r)),
                         Err(e) => {
-                            stop.store(true, Ordering::Relaxed);
+                            // Recorded before the others are told to stop, so the
+                            // real reason is the one that is kept.
                             first_error.lock().unwrap().get_or_insert(e);
+                            stop.store(true, Ordering::Relaxed);
                         }
                     }
                 }
@@ -170,6 +176,9 @@ where
                 (Some(p), Report::File(name)) => p.file(&name),
                 (None, _) => {}
             }
+            if progress.is_some_and(|p| p.cancelled()) {
+                stop.store(true, Ordering::Relaxed);
+            }
         }
     });
 
@@ -177,6 +186,9 @@ where
         return Err(e);
     }
     let mut results = results.into_inner().unwrap();
+    if results.len() < items.len() {
+        return Err(TuckError::Cancelled);
+    }
     results.sort_unstable_by_key(|(i, _)| *i);
     Ok(results.into_iter().map(|(_, r)| r).collect())
 }
@@ -209,14 +221,13 @@ fn copy_metadata(src: &File, dst: &File) -> std::io::Result<()> {
 
 /// Flush everything written to the drive holding `root`, and wait for it.
 /// One flush for the whole drive is far quicker than one per small file.
-pub fn flush_drive(root: &Path, files: &[FileItem], names: Names) -> TuckResult<()> {
+pub fn flush_drive(root: &Path, files: &[CopyJob]) -> TuckResult<()> {
     if flush_volume(root) {
         return Ok(());
     }
     // Not every drive format supports that, so fall back to file by file.
     run_parallel(files, None, |_| String::new(), |f, _| {
-        let path = join(root, &names.of(&f.rel));
-        File::open(&path).and_then(|file| file.sync_all()).io_context(&path)
+        File::open(&f.dst).and_then(|file| file.sync_all()).io_context(&f.dst)
     })?;
     Ok(())
 }
@@ -244,7 +255,7 @@ fn flush_volume(_: &Path) -> bool {
     false
 }
 
-fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(u64)) -> TuckResult<(String, u64)> {
+fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &Tick) -> TuckResult<(String, u64)> {
     let mut input = File::open(src).io_context(src)?;
     let mut output = File::create(dst).io_context(dst)?;
     bypass_cache(&output);
@@ -264,6 +275,7 @@ fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(
                 Ok(())
             });
             let mut read_result = Ok(());
+            let mut stopped = Ok(());
             loop {
                 let mut buf = empty_rx.try_recv().unwrap_or_default();
                 buf.resize(CHUNK_SIZE, 0);
@@ -276,7 +288,10 @@ fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(
                         if tx.send(buf).is_err() {
                             break; // the writer failed; its error is returned below
                         }
-                        report(n as u64);
+                        stopped = report(n as u64);
+                        if stopped.is_err() {
+                            break;
+                        }
                     }
                     Err(e) => {
                         read_result = Err(e);
@@ -286,7 +301,8 @@ fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(
             }
             drop(tx);
             writer.join().expect("writer thread panicked").io_context(dst)?;
-            read_result.io_context(src)
+            read_result.io_context(src)?;
+            stopped
         })?;
     } else {
         let mut buf = vec![0u8; CHUNK_SIZE.min(size as usize + 1)];
@@ -298,7 +314,7 @@ fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(
             hasher.update(&buf[..n]);
             output.write_all(&buf[..n]).io_context(dst)?;
             total += n as u64;
-            report(n as u64);
+            report(n as u64)?;
         }
     }
 
@@ -319,19 +335,35 @@ pub fn create_dirs(dst: &Path, inv: &Inventory, names: Names) -> TuckResult<()> 
     Ok(())
 }
 
+/// One file to copy. `rel` is its name inside the item it belongs to.
+#[derive(Debug, Clone)]
+pub struct CopyJob {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub rel: String,
+    pub size: u64,
+    pub mtime: FileTime,
+}
+
+pub fn copy_jobs(src: &Path, dst: &Path, files: &[FileItem], (src_names, dst_names): (Names, Names)) -> Vec<CopyJob> {
+    files
+        .iter()
+        .map(|f| CopyJob {
+            src: join(src, &src_names.of(&f.rel)),
+            dst: join(dst, &dst_names.of(&f.rel)),
+            rel: f.rel.clone(),
+            size: f.size,
+            mtime: f.mtime,
+        })
+        .collect()
+}
+
 /// Copy files in parallel, returning the hash of what was read from each.
-pub fn copy_files(
-    src: &Path,
-    dst: &Path,
-    files: &[FileItem],
-    (src_names, dst_names): (Names, Names),
-    progress: Option<&dyn Progress>,
-) -> TuckResult<Vec<FileChecksum>> {
-    run_parallel(files, progress, |f| file_name(src, &f.rel), |f, report| {
-        let (hash, size_bytes) = copy_one(&join(src, &src_names.of(&f.rel)), &join(dst, &dst_names.of(&f.rel)), f.size, f.mtime, report)?;
-        let path = join(src, &src_names.of(&f.rel));
-        let mode = fs::metadata(&path).io_context(&path)?.permissions().mode() & 0o7777;
-        Ok(FileChecksum { relative_path: f.rel.clone(), hash, size_bytes, mode: Some(mode) })
+pub fn copy_files(jobs: &[CopyJob], progress: Option<&dyn Progress>) -> TuckResult<Vec<FileChecksum>> {
+    run_parallel(jobs, progress, |j| file_name(&j.src, &j.rel), |j, report| {
+        let (hash, size_bytes) = copy_one(&j.src, &j.dst, j.size, j.mtime, report)?;
+        let mode = fs::metadata(&j.src).io_context(&j.src)?.permissions().mode() & 0o7777;
+        Ok(FileChecksum { relative_path: j.rel.clone(), hash, size_bytes, mode: Some(mode) })
     })
 }
 
@@ -366,7 +398,7 @@ pub fn set_dir_times(dst: &Path, inv: &Inventory, names: Names) -> TuckResult<()
     Ok(())
 }
 
-pub(crate) fn hash_uncached(path: &Path, report: &dyn Fn(u64)) -> TuckResult<String> {
+pub(crate) fn hash_uncached(path: &Path, report: &Tick) -> TuckResult<String> {
     let mut file = File::open(path).io_context(path)?;
     bypass_cache(&file);
     let size = file.metadata().io_context(path)?.len();
@@ -378,18 +410,23 @@ pub(crate) fn hash_uncached(path: &Path, report: &dyn Fn(u64)) -> TuckResult<Str
             break;
         }
         hasher.update(&buf[..n]);
-        report(n as u64);
+        report(n as u64)?;
     }
     Ok(hasher.finalize().to_hex().to_string())
 }
 
 /// Read every file back and compare it with the expected hash.
 pub fn verify_files(root: &Path, expected: &[FileChecksum], names: Names, progress: Option<&dyn Progress>) -> TuckResult<()> {
-    run_parallel(expected, progress, |cs| file_name(root, &cs.relative_path), |cs, report| {
-        let path = join(root, &names.of(&cs.relative_path));
-        let actual = hash_uncached(&path, report)?;
+    let checks: Vec<(PathBuf, &FileChecksum)> =
+        expected.iter().map(|cs| (join(root, &names.of(&cs.relative_path)), cs)).collect();
+    verify_paths(&checks, progress)
+}
+
+pub fn verify_paths(checks: &[(PathBuf, &FileChecksum)], progress: Option<&dyn Progress>) -> TuckResult<()> {
+    run_parallel(checks, progress, |(path, _)| file_name(path, ""), |(path, cs), report| {
+        let actual = hash_uncached(path, report)?;
         if actual != cs.hash {
-            return Err(TuckError::ChecksumMismatch { path, expected: cs.hash.clone(), actual });
+            return Err(TuckError::ChecksumMismatch { path: path.clone(), expected: cs.hash.clone(), actual });
         }
         Ok(())
     })?;

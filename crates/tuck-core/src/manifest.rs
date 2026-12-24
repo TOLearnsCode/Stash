@@ -1,10 +1,11 @@
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::drive::archive_path_on_drive;
 use crate::error::{IoContext, TuckError, TuckResult};
 
 const MANIFEST_FILENAME: &str = ".tuck-manifest.json";
@@ -38,6 +39,21 @@ pub struct ArchiveEntry {
     /// Missing in manifests written by Tuck 0.2.0 and older.
     #[serde(default)]
     pub symlinks: Vec<SymlinkRecord>,
+    /// Where it is on the drive, relative to the root. Missing in older
+    /// manifests, which always mirrored the original path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+}
+
+impl ArchiveEntry {
+    /// The entry's file or folder on the drive.
+    pub fn path_on(&self, root: &Path) -> PathBuf {
+        match &self.location {
+            // Never follow a record out of the drive.
+            Some(l) if !l.is_empty() && Path::new(l).components().all(|c| matches!(c, Component::Normal(_))) => root.join(l),
+            _ => archive_path_on_drive(root, &self.original_path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +149,7 @@ mod tests {
             }],
             drive_name: "TestDrive".to_string(),
             symlinks: Vec::new(),
+            location: None,
         }
     }
 
