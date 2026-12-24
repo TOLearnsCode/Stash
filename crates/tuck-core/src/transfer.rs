@@ -1,0 +1,349 @@
+//! Parallel copy and verify.
+//!
+//! Rules this module keeps, because the caller deletes the original afterwards:
+//! - everything found in the source is either carried over or causes an error
+//! - each source file is read once: it is hashed while it is being copied
+//! - the copy is flushed to the drive and read back before it counts as verified
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
+
+use filetime::FileTime;
+use walkdir::WalkDir;
+
+use crate::error::{IoContext, TuckError, TuckResult};
+use crate::manifest::{FileChecksum, SymlinkRecord};
+use crate::progress::Progress;
+
+const CHUNK_SIZE: usize = 1024 * 1024;
+/// Files at least this big are read and written on two threads at once.
+const PIPELINE_MIN: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileItem {
+    /// Relative to the root. Empty when the root is itself a file.
+    pub rel: String,
+    pub size: u64,
+    pub mtime: FileTime,
+}
+
+/// Everything inside a file or folder, in a stable order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Inventory {
+    pub dirs: Vec<(String, FileTime)>,
+    pub files: Vec<FileItem>,
+    pub symlinks: Vec<SymlinkRecord>,
+}
+
+fn join(root: &Path, rel: &str) -> PathBuf {
+    if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
+}
+
+fn to_utf8(path: &Path) -> TuckResult<String> {
+    path.to_str().map(str::to_string).ok_or_else(|| {
+        TuckError::Other(format!("File name is not valid text: {}", path.display()))
+    })
+}
+
+/// List a tree. Errors on anything that could not be recreated later.
+pub fn inventory(root: &Path) -> TuckResult<Inventory> {
+    let mut inv = Inventory::default();
+    for entry in WalkDir::new(root).follow_links(false).sort_by_file_name() {
+        let entry = entry.map_err(|e| TuckError::Io {
+            path: e.path().unwrap_or(root).to_path_buf(),
+            source: e.into(),
+        })?;
+        let path = entry.path();
+        let rel = to_utf8(path.strip_prefix(root).expect("entry must be under root"))?;
+        let meta = fs::symlink_metadata(path).io_context(path)?;
+        let mtime = FileTime::from_last_modification_time(&meta);
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            let target = to_utf8(&fs::read_link(path).io_context(path)?)?;
+            inv.symlinks.push(SymlinkRecord { relative_path: rel, target });
+        } else if ft.is_dir() {
+            inv.dirs.push((rel, mtime));
+        } else if ft.is_file() {
+            inv.files.push(FileItem { rel, size: meta.len(), mtime });
+        } else {
+            return Err(TuckError::Other(format!(
+                "Can't archive special file (socket, pipe or device): {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(inv)
+}
+
+fn worker_count() -> usize {
+    std::env::var("TUCK_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .clamp(1, 8)
+}
+
+/// Run `work` over all items on several threads. Results keep the item order.
+/// The first error stops the remaining work. Progress is reported from the
+/// calling thread, so `Progress` implementations need not be thread-safe.
+pub(crate) fn run_parallel<T, R, F>(
+    items: &[T],
+    progress: Option<&dyn Progress>,
+    work: F,
+) -> TuckResult<Vec<R>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, &dyn Fn(u64)) -> TuckResult<R> + Sync,
+{
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let results: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
+    let first_error: Mutex<Option<TuckError>> = Mutex::new(None);
+    let (tx, rx) = mpsc::channel::<u64>();
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count().min(items.len()) {
+            let tx = tx.clone();
+            let (next, stop, results, first_error, work) =
+                (&next, &stop, &results, &first_error, &work);
+            scope.spawn(move || {
+                let report = |bytes: u64| {
+                    let _ = tx.send(bytes);
+                };
+                while !stop.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    match work(item, &report) {
+                        Ok(r) => results.lock().unwrap().push((i, r)),
+                        Err(e) => {
+                            stop.store(true, Ordering::Relaxed);
+                            first_error.lock().unwrap().get_or_insert(e);
+                        }
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for bytes in rx {
+            if let Some(p) = progress {
+                p.advance(bytes);
+            }
+        }
+    });
+
+    if let Some(e) = first_error.into_inner().unwrap() {
+        return Err(e);
+    }
+    let mut results = results.into_inner().unwrap();
+    results.sort_unstable_by_key(|(i, _)| *i);
+    Ok(results.into_iter().map(|(_, r)| r).collect())
+}
+
+/// Ask macOS not to keep this file in memory, so that reading it back
+/// tests the drive and not the cache.
+#[allow(unused_variables)]
+fn bypass_cache(file: &File) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::fd::AsRawFd;
+        libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1);
+    }
+}
+
+/// Permissions, and on macOS also Finder tags and other extended attributes.
+fn copy_metadata(src: &File, dst: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::fd::AsRawFd;
+        let flags = libc::COPYFILE_STAT | libc::COPYFILE_XATTR;
+        if libc::fcopyfile(src.as_raw_fd(), dst.as_raw_fd(), std::ptr::null_mut(), flags) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    dst.set_permissions(src.metadata()?.permissions())
+}
+
+/// Flush everything written to the drive holding `root`, and wait for it.
+/// One flush for the whole drive is far quicker than one per small file.
+pub fn flush_drive(root: &Path, files: &[FileItem]) -> TuckResult<()> {
+    if flush_volume(root) {
+        return Ok(());
+    }
+    // Not every drive format supports that, so fall back to file by file.
+    run_parallel(files, None, |f, _| {
+        let path = join(root, &f.rel);
+        File::open(&path).and_then(|file| file.sync_all()).io_context(&path)
+    })?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn flush_volume(root: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        // <unistd.h>, macOS 10.15 and later
+        fn sync_volume_np(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int;
+    }
+    const FULLSYNC_AND_WAIT: libc::c_int = 0x01 | 0x02;
+    std::ffi::CString::new(root.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { sync_volume_np(path.as_ptr(), FULLSYNC_AND_WAIT) } == 0)
+}
+
+#[cfg(target_os = "linux")]
+fn flush_volume(root: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    File::open(root).is_ok_and(|dir| unsafe { libc::syncfs(dir.as_raw_fd()) } == 0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn flush_volume(_: &Path) -> bool {
+    false
+}
+
+fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(u64)) -> TuckResult<(String, u64)> {
+    let mut input = File::open(src).io_context(src)?;
+    let mut output = File::create(dst).io_context(dst)?;
+    bypass_cache(&output);
+    let mut hasher = blake3::Hasher::new();
+    let mut total = 0u64;
+
+    if size >= PIPELINE_MIN {
+        std::thread::scope(|scope| -> TuckResult<()> {
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(4);
+            let (empty_tx, empty_rx) = mpsc::channel::<Vec<u8>>();
+            let out = &mut output;
+            let writer = scope.spawn(move || -> std::io::Result<()> {
+                for buf in rx {
+                    out.write_all(&buf)?;
+                    let _ = empty_tx.send(buf);
+                }
+                Ok(())
+            });
+            let mut read_result = Ok(());
+            loop {
+                let mut buf = empty_rx.try_recv().unwrap_or_default();
+                buf.resize(CHUNK_SIZE, 0);
+                match input.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        hasher.update(&buf);
+                        total += n as u64;
+                        if tx.send(buf).is_err() {
+                            break; // the writer failed; its error is returned below
+                        }
+                        report(n as u64);
+                    }
+                    Err(e) => {
+                        read_result = Err(e);
+                        break;
+                    }
+                }
+            }
+            drop(tx);
+            writer.join().expect("writer thread panicked").io_context(dst)?;
+            read_result.io_context(src)
+        })?;
+    } else {
+        let mut buf = vec![0u8; CHUNK_SIZE.min(size as usize + 1)];
+        loop {
+            let n = input.read(&mut buf).io_context(src)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            output.write_all(&buf[..n]).io_context(dst)?;
+            total += n as u64;
+            report(n as u64);
+        }
+    }
+
+    copy_metadata(&input, &output).io_context(dst)?;
+    filetime::set_file_handle_times(&output, None, Some(mtime)).io_context(dst)?;
+    Ok((hasher.finalize().to_hex().to_string(), total))
+}
+
+/// Create folders under `dst`. The root folder itself is included.
+pub fn create_dirs(dst: &Path, inv: &Inventory) -> TuckResult<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).io_context(parent)?;
+    }
+    for (rel, _) in &inv.dirs {
+        let path = join(dst, rel);
+        fs::create_dir_all(&path).io_context(&path)?;
+    }
+    Ok(())
+}
+
+/// Copy files in parallel, returning the hash of what was read from each.
+pub fn copy_files(
+    src: &Path,
+    dst: &Path,
+    files: &[FileItem],
+    progress: Option<&dyn Progress>,
+) -> TuckResult<Vec<FileChecksum>> {
+    run_parallel(files, progress, |f, report| {
+        let (hash, size_bytes) = copy_one(&join(src, &f.rel), &join(dst, &f.rel), f.size, f.mtime, report)?;
+        Ok(FileChecksum { relative_path: f.rel.clone(), hash, size_bytes })
+    })
+}
+
+pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord]) -> TuckResult<()> {
+    for link in links {
+        let path = join(dst, &link.relative_path);
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path).io_context(&path)?;
+        }
+        std::os::unix::fs::symlink(&link.target, &path).io_context(&path)?;
+    }
+    Ok(())
+}
+
+/// Folder dates change whenever something is put inside, so set them last.
+pub fn set_dir_times(dst: &Path, inv: &Inventory) -> TuckResult<()> {
+    for (rel, mtime) in inv.dirs.iter().rev() {
+        let path = join(dst, rel);
+        filetime::set_file_mtime(&path, *mtime).io_context(&path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn hash_uncached(path: &Path, report: &dyn Fn(u64)) -> TuckResult<String> {
+    let mut file = File::open(path).io_context(path)?;
+    bypass_cache(&file);
+    let size = file.metadata().io_context(path)?.len();
+    let mut buf = vec![0u8; CHUNK_SIZE.min(size as usize + 1)];
+    let mut hasher = blake3::Hasher::new();
+    loop {
+        let n = file.read(&mut buf).io_context(path)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        report(n as u64);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Read every file back and compare it with the expected hash.
+pub fn verify_files(root: &Path, expected: &[FileChecksum], progress: Option<&dyn Progress>) -> TuckResult<()> {
+    run_parallel(expected, progress, |cs, report| {
+        let path = join(root, &cs.relative_path);
+        let actual = hash_uncached(&path, report)?;
+        if actual != cs.hash {
+            return Err(TuckError::ChecksumMismatch { path, expected: cs.hash.clone(), actual });
+        }
+        Ok(())
+    })?;
+    Ok(())
+}

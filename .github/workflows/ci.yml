@@ -1,0 +1,46 @@
+name: Test and build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: Run tests on macOS
+        run: cargo test
+      - name: Build command line tool
+        run: |
+          cargo build --release --target aarch64-apple-darwin --bin tuck
+          cargo build --release --target x86_64-apple-darwin --bin tuck
+          mkdir out
+          lipo -create -output out/tuck \
+            target/aarch64-apple-darwin/release/tuck \
+            target/x86_64-apple-darwin/release/tuck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuck-command-line
+          path: out/tuck
+      - name: Build app
+        run: |
+          brew install xcodegen
+          ./build-ffi.sh
+          cd TuckApp
+          xcodegen generate
+          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
+            -configuration Release -derivedDataPath build
+          hdiutil create -volname Tuck -srcfolder build/Build/Products/Release/Tuck.app \
+            -ov -format UDZO ../out/Tuck.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuck-app
+          path: out/Tuck.dmg
