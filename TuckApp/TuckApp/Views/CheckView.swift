@@ -5,7 +5,7 @@ struct CheckView: View {
 
     var body: some View {
         Page {
-            VStack(spacing: 26) {
+            VStack(spacing: 18) {
                 Heading("Check before you start")
                 HStack(alignment: .center, spacing: 14) {
                     side(from, "\(model.queue.count) \(model.queue.count == 1 ? "item" : "items"), \(formatBytes(model.sizeToCopy))")
@@ -18,19 +18,11 @@ struct CheckView: View {
                     choice("Delete them and free up \(formatBytes(model.spaceToFree))", "Only after the copy has been checked.", keep: false)
                 }
                 if !model.rebuildable.isEmpty { leaveOut }
-                if model.toDownload > 0 {
-                    Label("\(formatBytes(model.toDownload)) of this is only in iCloud. Your Mac has to download it first, which can be slow.", systemImage: "icloud.and.arrow.down")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let warning {
-                    Label(warning, systemImage: "icloud")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(spacing: 8) {
+                    if model.toDownload > 0 {
+                        note("\(formatBytes(model.toDownload)) is only in iCloud and has to download first. That can be slow.", "icloud.and.arrow.down")
+                    }
+                    if let warning { note(warning, "icloud") }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -45,6 +37,14 @@ struct CheckView: View {
                     .disabled(model.drive == nil || model.queue.isEmpty)
             }
         }
+    }
+
+    private func note(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.system(size: 13))
+            .foregroundStyle(Color.warning)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var leaveOut: some View {
