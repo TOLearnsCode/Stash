@@ -82,7 +82,8 @@ for fs in ("APFS", "ExFAT"):
         run("sync")
         copied = time.time() - start
         start = time.time()
-        run("rm", "-rf", f"/Volumes/{drive}/plain")
+        # On exFAT, rm itself can't delete some accented names, so don't insist.
+        subprocess.run(["rm", "-rf", f"/Volumes/{drive}/plain"], capture_output=True)
         print(f"{fs}: plain cp {copied:.1f}s, plain rm {time.time() - start:.1f}s", flush=True)
         start = time.time()
         run(TUCK, "add", str(folder), "--drive", drive, "--no-confirm")
