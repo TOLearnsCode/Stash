@@ -45,6 +45,7 @@ jobs:
             -ov -format UDZO ../out/Tuck.dmg
       - name: Check the app opens
         run: |
+          test -s TuckApp/build/Build/Products/Release/Tuck.app/Contents/Resources/AppIcon.icns
           open TuckApp/build/Build/Products/Release/Tuck.app
           sleep 8
           pgrep -x Tuck
