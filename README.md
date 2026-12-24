@@ -4,7 +4,7 @@
 
 <p align="center"><b>Mac full? Move the stuff you don't use onto an external drive, safely.</b></p>
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/add-dark.png"><img src="docs/images/add-light.png" alt="The main screen: a green panel that says Drop files here" width="640"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/add-dark.png"><img src="docs/images/add-light.png" alt="The main screen: the pocket logo with Drop files or folders here" width="640"></picture></p>
 
 Stash copies your files to your drive, checks every copy, and only then deletes the originals. When you need something again, it goes back exactly where it was.
 

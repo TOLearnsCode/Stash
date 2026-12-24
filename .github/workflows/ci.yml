@@ -55,7 +55,7 @@ jobs:
           STASH_SHOTS=$PWD/shots STASH_TRY=$HOME/Desktop/stash-try STASH_DRIVE=StashTry $APP/Contents/MacOS/Stash
           test "$(ls shots | wc -l)" -eq 18
           cd shots
-          for f in *.jpg; do sips -Z 1640 "$f" --out small.jpg >/dev/null; echo "IMAGE-START $f"; base64 -i small.jpg | fold -w 4000; echo IMAGE-END; done
+          for f in *.jpg; do sips -Z 700 "$f" --out small.jpg >/dev/null; echo "IMAGE-START $f"; base64 -i small.jpg | fold -w 4000; echo IMAGE-END; done
           rm small.jpg
           cd .. && open $APP && sleep 6 && pgrep -x Stash
       - uses: actions/upload-artifact@v4
