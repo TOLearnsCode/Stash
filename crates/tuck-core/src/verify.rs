@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::checksum;
-use crate::drive::{archive_path_on_drive, DriveInfo};
+use crate::drive::{archive_path_on_drive, drive_name, DriveInfo};
 use crate::error::{TuckError, TuckResult};
 use crate::manifest::{ArchiveEntry, Manifest};
 use crate::progress::Progress;
@@ -42,7 +42,7 @@ pub fn verify_entry(
         let file_path = if cs.relative_path.is_empty() {
             archive_base.clone()
         } else {
-            archive_base.join(&cs.relative_path)
+            archive_base.join(drive_name(&cs.relative_path))
         };
 
         if !file_path.exists() {

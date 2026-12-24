@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::error::{IoContext, TuckError, TuckResult};
 
 const VOLUMES_DIR: &str = "/Volumes";
@@ -149,7 +151,20 @@ pub fn archive_path_on_drive(drive_mount: &Path, original_path: &Path) -> PathBu
     let stripped = original_path
         .strip_prefix("/")
         .unwrap_or(original_path);
-    drive_mount.join(stripped)
+    match stripped.to_str() {
+        Some(name) => drive_mount.join(drive_name(name)),
+        None => drive_mount.join(stripped),
+    }
+}
+
+/// The form a name is given on the drive: accents as separate characters.
+///
+/// macOS lists names on exFAT drives in this form. If a file was created with
+/// the combined form ("é" as one character), macOS can open it but can't delete
+/// it by the name it lists, and neither can Finder. This form works on exFAT,
+/// FAT32, HFS+ and APFS. The manifest keeps the original spelling.
+pub fn drive_name(name: &str) -> String {
+    name.nfd().collect()
 }
 
 #[cfg(test)]

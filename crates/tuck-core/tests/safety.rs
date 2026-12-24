@@ -24,6 +24,7 @@ fn setup() -> Setup {
     fs::create_dir_all(src.join("sub/empty")).unwrap();
     fs::write(src.join("a.txt"), "aaa").unwrap();
     fs::write(src.join("zero"), "").unwrap();
+    fs::write(src.join("caf\u{e9}.txt"), "accent").unwrap();
     fs::write(src.join("sub/big.bin"), vec![7u8; 40 * 1024 * 1024 + 3]).unwrap();
     for i in 0..200 {
         fs::write(src.join(format!("sub/f{i}")), format!("file {i}")).unwrap();

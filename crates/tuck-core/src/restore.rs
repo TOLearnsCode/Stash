@@ -6,12 +6,12 @@ use chrono::Utc;
 use filetime::FileTime;
 
 use crate::copy;
-use crate::drive::{self, archive_path_on_drive, DriveInfo};
+use crate::drive::{self, archive_path_on_drive, drive_name, DriveInfo};
 use crate::error::{IoContext, TuckError, TuckResult};
 use crate::manifest::{ArchiveEntry, Manifest};
 use crate::pending::{PendingKind, PendingOperation};
 use crate::progress::Progress;
-use crate::transfer::{self, FileItem};
+use crate::transfer::{self, FileItem, Names};
 
 /// Information about a planned restore operation.
 #[derive(Debug)]
@@ -116,15 +116,15 @@ pub fn execute_restore(
     // someone added to the archive folder since are carried back too, because
     // the archive copy may be deleted below.
     let on_drive = transfer::inventory(&plan.archive_path)?;
-    let known: HashSet<&str> = entry.checksums.iter().map(|c| c.relative_path.as_str()).collect();
-    let mtimes: HashMap<&str, FileTime> =
-        on_drive.files.iter().map(|f| (f.rel.as_str(), f.mtime)).collect();
+    let known: HashSet<String> = entry.checksums.iter().map(|c| drive_name(&c.relative_path)).collect();
+    let mtimes: HashMap<String, FileTime> =
+        on_drive.files.iter().map(|f| (drive_name(&f.rel), f.mtime)).collect();
     let mut listed = Vec::with_capacity(entry.checksums.len());
     for cs in &entry.checksums {
-        let mtime = match mtimes.get(cs.relative_path.as_str()) {
+        let mtime = match mtimes.get(&drive_name(&cs.relative_path)) {
             Some(t) => *t,
             None => {
-                let path = plan.archive_path.join(&cs.relative_path);
+                let path = plan.archive_path.join(drive_name(&cs.relative_path));
                 FileTime::from_last_modification_time(&fs::metadata(&path).io_context(&path)?)
             }
         };
@@ -133,7 +133,7 @@ pub fn execute_restore(
     let extras: Vec<FileItem> = on_drive
         .files
         .iter()
-        .filter(|f| !known.contains(f.rel.as_str()) && !is_drive_litter(&f.rel))
+        .filter(|f| !known.contains(&drive_name(&f.rel)) && !is_drive_litter(&f.rel))
         .cloned()
         .collect();
 
@@ -152,8 +152,17 @@ pub fn execute_restore(
     if let Some(p) = progress {
         p.start_phase("Restoring files", entry.size_bytes);
     }
-    transfer::create_dirs(&staging, &on_drive)?;
-    let read = transfer::copy_files(&plan.archive_path, &staging, &listed, progress)?;
+    if entry.is_directory {
+        // From the manifest first, so folders keep their original spelling.
+        fs::create_dir_all(&staging).io_context(&staging)?;
+        for file in &listed {
+            if let Some(parent) = staging.join(&file.rel).parent() {
+                fs::create_dir_all(parent).io_context(parent)?;
+            }
+        }
+    }
+    transfer::create_dirs(&staging, &on_drive, Names::Mac)?;
+    let read = transfer::copy_files(&plan.archive_path, &staging, &listed, (Names::Drive, Names::Mac), progress)?;
     for (cs, got) in entry.checksums.iter().zip(&read) {
         if cs.hash != got.hash {
             return Err(TuckError::ChecksumMismatch {
@@ -163,13 +172,13 @@ pub fn execute_restore(
             });
         }
     }
-    let extra_sums = transfer::copy_files(&plan.archive_path, &staging, &extras, progress)?;
+    let extra_sums = transfer::copy_files(&plan.archive_path, &staging, &extras, (Names::Mac, Names::Mac), progress)?;
     // Links in the manifest, plus any added on the drive since.
-    transfer::create_symlinks(&staging, &on_drive.symlinks)?;
-    transfer::create_symlinks(&staging, &entry.symlinks)?;
-    transfer::set_dir_times(&staging, &on_drive)?;
-    transfer::flush_drive(&staging, &listed)?;
-    transfer::flush_drive(&staging, &extras)?;
+    transfer::create_symlinks(&staging, &on_drive.symlinks, Names::Mac)?;
+    transfer::create_symlinks(&staging, &entry.symlinks, Names::Mac)?;
+    transfer::set_dir_times(&staging, &on_drive, Names::Mac)?;
+    transfer::flush_drive(&staging, &listed, Names::Mac)?;
+    transfer::flush_drive(&staging, &extras, Names::Mac)?;
     if let Some(p) = progress {
         p.finish_phase();
     }
@@ -178,8 +187,8 @@ pub fn execute_restore(
     if let Some(p) = progress {
         p.start_phase("Verifying restored files", entry.size_bytes);
     }
-    transfer::verify_files(&staging, &read, progress)?;
-    transfer::verify_files(&staging, &extra_sums, progress)?;
+    transfer::verify_files(&staging, &read, Names::Mac, progress)?;
+    transfer::verify_files(&staging, &extra_sums, Names::Mac, progress)?;
     if let Some(p) = progress {
         p.finish_phase();
     }

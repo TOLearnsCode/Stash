@@ -14,6 +14,7 @@ use std::sync::{mpsc, Mutex};
 use filetime::FileTime;
 use walkdir::WalkDir;
 
+use crate::drive::drive_name;
 use crate::error::{IoContext, TuckError, TuckResult};
 use crate::manifest::{FileChecksum, SymlinkRecord};
 use crate::progress::Progress;
@@ -28,6 +29,22 @@ pub struct FileItem {
     pub rel: String,
     pub size: u64,
     pub mtime: FileTime,
+}
+
+/// How names are spelled on one side of a copy. See `drive_name`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    Mac,
+    Drive,
+}
+
+impl Names {
+    fn of(self, rel: &str) -> String {
+        match self {
+            Names::Mac => rel.to_string(),
+            Names::Drive => drive_name(rel),
+        }
+    }
 }
 
 /// Everything inside a file or folder, in a stable order.
@@ -175,13 +192,13 @@ fn copy_metadata(src: &File, dst: &File) -> std::io::Result<()> {
 
 /// Flush everything written to the drive holding `root`, and wait for it.
 /// One flush for the whole drive is far quicker than one per small file.
-pub fn flush_drive(root: &Path, files: &[FileItem]) -> TuckResult<()> {
+pub fn flush_drive(root: &Path, files: &[FileItem], names: Names) -> TuckResult<()> {
     if flush_volume(root) {
         return Ok(());
     }
     // Not every drive format supports that, so fall back to file by file.
     run_parallel(files, None, |f, _| {
-        let path = join(root, &f.rel);
+        let path = join(root, &names.of(&f.rel));
         File::open(&path).and_then(|file| file.sync_all()).io_context(&path)
     })?;
     Ok(())
@@ -274,12 +291,12 @@ fn copy_one(src: &Path, dst: &Path, size: u64, mtime: FileTime, report: &dyn Fn(
 }
 
 /// Create folders under `dst`. The root folder itself is included.
-pub fn create_dirs(dst: &Path, inv: &Inventory) -> TuckResult<()> {
+pub fn create_dirs(dst: &Path, inv: &Inventory, names: Names) -> TuckResult<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).io_context(parent)?;
     }
     for (rel, _) in &inv.dirs {
-        let path = join(dst, rel);
+        let path = join(dst, &names.of(rel));
         fs::create_dir_all(&path).io_context(&path)?;
     }
     Ok(())
@@ -290,17 +307,18 @@ pub fn copy_files(
     src: &Path,
     dst: &Path,
     files: &[FileItem],
+    (src_names, dst_names): (Names, Names),
     progress: Option<&dyn Progress>,
 ) -> TuckResult<Vec<FileChecksum>> {
     run_parallel(files, progress, |f, report| {
-        let (hash, size_bytes) = copy_one(&join(src, &f.rel), &join(dst, &f.rel), f.size, f.mtime, report)?;
+        let (hash, size_bytes) = copy_one(&join(src, &src_names.of(&f.rel)), &join(dst, &dst_names.of(&f.rel)), f.size, f.mtime, report)?;
         Ok(FileChecksum { relative_path: f.rel.clone(), hash, size_bytes })
     })
 }
 
-pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord]) -> TuckResult<()> {
+pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord], names: Names) -> TuckResult<()> {
     for link in links {
-        let path = join(dst, &link.relative_path);
+        let path = join(dst, &names.of(&link.relative_path));
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path).io_context(&path)?;
         }
@@ -310,9 +328,9 @@ pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord]) -> TuckResult<()> {
 }
 
 /// Folder dates change whenever something is put inside, so set them last.
-pub fn set_dir_times(dst: &Path, inv: &Inventory) -> TuckResult<()> {
+pub fn set_dir_times(dst: &Path, inv: &Inventory, names: Names) -> TuckResult<()> {
     for (rel, mtime) in inv.dirs.iter().rev() {
-        let path = join(dst, rel);
+        let path = join(dst, &names.of(rel));
         filetime::set_file_mtime(&path, *mtime).io_context(&path)?;
     }
     Ok(())
@@ -336,9 +354,9 @@ pub(crate) fn hash_uncached(path: &Path, report: &dyn Fn(u64)) -> TuckResult<Str
 }
 
 /// Read every file back and compare it with the expected hash.
-pub fn verify_files(root: &Path, expected: &[FileChecksum], progress: Option<&dyn Progress>) -> TuckResult<()> {
+pub fn verify_files(root: &Path, expected: &[FileChecksum], names: Names, progress: Option<&dyn Progress>) -> TuckResult<()> {
     run_parallel(expected, progress, |cs, report| {
-        let path = join(root, &cs.relative_path);
+        let path = join(root, &names.of(&cs.relative_path));
         let actual = hash_uncached(&path, report)?;
         if actual != cs.hash {
             return Err(TuckError::ChecksumMismatch { path, expected: cs.hash.clone(), actual });

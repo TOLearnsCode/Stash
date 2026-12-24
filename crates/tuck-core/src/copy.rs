@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
 use crate::error::{IoContext, TuckError, TuckResult};
@@ -9,21 +10,40 @@ use crate::error::{IoContext, TuckError, TuckResult};
 /// Remove a file or directory recursively.
 pub fn remove_path(path: &Path) -> TuckResult<()> {
     if path.is_dir() {
-        // On exFAT, macOS keeps a hidden "._" file beside each file and removes
-        // it along with that file. That changes the folder while it is being
-        // read, so some entries are missed and need another pass.
-        for _ in 0..100 {
-            match fs::remove_dir_all(path) {
-                Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound && !path.exists() => return Ok(()),
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                result => return result.io_context(path),
+        match fs::remove_dir_all(path) {
+            Err(e) if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound) => {
+                remove_leftovers(path)
             }
+            result => result.io_context(path),
         }
-        fs::remove_dir_all(path).io_context(path)
     } else {
         fs::remove_file(path).io_context(path)
     }
+}
+
+/// Remove what a normal delete misses on exFAT: files saved with combined
+/// accents, which macOS lists under a name it can't delete (see `drive_name`).
+fn remove_leftovers(path: &Path) -> TuckResult<()> {
+    let combined = |p: &Path| -> PathBuf {
+        match p.file_name().and_then(|n| n.to_str()) {
+            Some(name) => p.with_file_name(name.nfc().collect::<String>()),
+            None => p.to_path_buf(),
+        }
+    };
+    for entry in WalkDir::new(path).follow_links(false).contents_first(true) {
+        let Ok(entry) = entry else { continue };
+        let listed = entry.path();
+        // Failures show up when the folder around them can't be removed.
+        if entry.file_type().is_dir() {
+            let _ = fs::remove_dir(listed).or_else(|_| fs::remove_dir(combined(listed)));
+        } else {
+            let _ = fs::remove_file(listed).or_else(|_| fs::remove_file(combined(listed)));
+        }
+    }
+    if path.exists() {
+        fs::remove_dir_all(path).io_context(path)?;
+    }
+    Ok(())
 }
 
 /// Calculate total size of a path (file or directory) in bytes.

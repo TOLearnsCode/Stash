@@ -24,6 +24,8 @@ def make_files(root):
         for _ in range(300):
             f.write(os.urandom(1_000_000))
     (root / "caf\u00e9 \u4f60\u597d.txt").write_text("accents")
+    (root / "Pap\u00e1" / "\u00c9t\u00e9").mkdir(parents=True)
+    (root / "Pap\u00e1" / "\u00c9t\u00e9" / "r\u00e9sum\u00e9.txt").write_text("nested")
     (root / "zero").touch()
     script = root / "run.sh"
     script.write_text("#!/bin/sh\necho hi\n")
@@ -72,7 +74,7 @@ for fs in ("APFS", "ExFAT"):
     run("hdiutil", "create", "-size", "1500m", "-fs", fs, "-volname", drive, str(image))
     run("hdiutil", "attach", str(image))
     try:
-        folder = work / "My files"
+        folder = work / "My fil\u00e9s"
         make_files(folder)
         before = describe(folder)
         start = time.time()
@@ -88,6 +90,9 @@ for fs in ("APFS", "ExFAT"):
             print("  DIFFERENT:", *p)
         print(f"  {len(before)} items, {len(problems)} different")
         failed |= bool(problems)
+        left = [str(p) for p in Path(f"/Volumes/{drive}/Users").rglob("*") if not p.is_dir()]
+        print(f"  {len(left)} files left behind on the drive", left[:5])
+        failed |= bool(left)
     finally:
         subprocess.run(["hdiutil", "detach", f"/Volumes/{drive}", "-force"], capture_output=True)
         shutil.rmtree(work)

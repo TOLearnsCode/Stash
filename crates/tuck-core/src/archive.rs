@@ -9,7 +9,7 @@ use crate::manifest::{ArchiveEntry, FileChecksum, Manifest};
 use crate::pending::{PendingKind, PendingOperation};
 use crate::progress::Progress;
 use crate::protect;
-use crate::transfer;
+use crate::transfer::{self, Names};
 
 /// Information about a planned add operation.
 #[derive(Debug)]
@@ -109,14 +109,14 @@ pub fn execute_add(
     if let Some(p) = progress {
         p.start_phase("Copying to drive", plan.size_bytes);
     }
-    transfer::create_dirs(&plan.archive_path, &inv)?;
+    transfer::create_dirs(&plan.archive_path, &inv, Names::Drive)?;
     let checksums =
-        transfer::copy_files(&plan.original_path, &plan.archive_path, &inv.files, progress)?;
+        transfer::copy_files(&plan.original_path, &plan.archive_path, &inv.files, (Names::Mac, Names::Drive), progress)?;
     // The manifest is what restore uses for symlinks. Real ones on the drive
     // are a convenience, and not every drive format supports them.
-    let _ = transfer::create_symlinks(&plan.archive_path, &inv.symlinks);
-    transfer::set_dir_times(&plan.archive_path, &inv)?;
-    transfer::flush_drive(&plan.archive_path, &inv.files)?;
+    let _ = transfer::create_symlinks(&plan.archive_path, &inv.symlinks, Names::Drive);
+    transfer::set_dir_times(&plan.archive_path, &inv, Names::Drive)?;
+    transfer::flush_drive(&plan.archive_path, &inv.files, Names::Drive)?;
     if let Some(p) = progress {
         p.finish_phase();
     }
@@ -125,7 +125,7 @@ pub fn execute_add(
     if let Some(p) = progress {
         p.start_phase("Verifying copy", plan.size_bytes);
     }
-    transfer::verify_files(&plan.archive_path, &checksums, progress)?;
+    transfer::verify_files(&plan.archive_path, &checksums, Names::Drive, progress)?;
     if let Some(p) = progress {
         p.finish_phase();
     }
