@@ -56,13 +56,11 @@ It follows your Mac's light or dark mode.
 
 ## Finding what's filling up your Mac
 
-The command line version can list old files, duplicates and leftovers you can safely rebuild. It only looks. It never deletes.
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/clean-dark.png"><img src="docs/images/clean-light.png" alt="The Free up space screen, listing big things to clear or move" width="560"></picture></p>
 
-```bash
-tuck scan
-```
+Open **Free up space** and Stash looks for old files, duplicates and leftovers from coding tools. Tick what you want, then move it to your drive or to the Bin. Nothing is deleted for good, and one copy of a duplicate always stays.
 
-There's more in the [command line guide](docs/COMMAND_LINE.md).
+The [command line version](docs/COMMAND_LINE.md) has it too, as `tuck scan`.
 
 ## How it's tested
 

@@ -48,15 +48,16 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `types.rs` — `Ffi*` mirror structs with `#[derive(uniffi::Record)]` and `From` impls in both directions
 - `error.rs` — `FfiTuckError` enum with `#[derive(uniffi::Error)]`, converts from `TuckError`
 - `progress.rs` — `FfiProgress` callback interface (`#[uniffi::export(callback_interface)]`) and `ProgressBridge` that implements core's `Progress` trait
-- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_items`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_manifest_entries`, `load_pending`, `cleanup_pending`
+- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_items`, `scan_for_space`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_manifest_entries`, `load_pending`, `cleanup_pending`
 
 ### macOS app (TuckApp/)
 
 SwiftUI app (macOS 14.0+, no sandbox) in `TuckApp/`. Uses xcodegen (`project.yml`) to generate the Xcode project. Links against `libtuck_ffi.a` and the generated Swift bindings in `TuckApp/Generated/`.
 
 - `StashModel.swift` — `@Observable` model: drives, queue, destination, moving, putting back, error wording
+- `Cleaner.swift` — the "Free up space" screen's state: scan results, what is ticked, moving to the Bin (never deletes for good, never bins every copy of a duplicate)
 - `ProgressReporter.swift` — thread-safe `FfiProgress` implementation
-- Views: `RootView` (tabs, light/dark), `AddView` (drop panel, queue, destination), `CheckView` (keep or delete, done), `MovingView`, `DriveView`, `Style` (colours, buttons)
+- Views: `RootView` (tabs, light/dark), `AddView` (drop panel, queue, destination), `CheckView` (keep or delete, done), `MovingView`, `CleanView` (free up space), `DriveView`, `Style` (colours, buttons)
 - `Demo.swift` — `STASH_SHOTS=<folder>` saves a picture of every screen; `STASH_TRY`/`STASH_DRIVE` also move real files and back. CI uses both.
 - Long-running FFI calls run on background threads via `Task.detached`
 
