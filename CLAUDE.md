@@ -41,14 +41,15 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `archive.rs` — `plan_add` validates, `execute_add` does pending→copy and hash→verify→check source unchanged→manifest→clear pending
 - `restore.rs` — `plan_restore` finds entry, `execute_restore` does pending→copy to a staging path→verify→swap into place→manifest→clear pending
 - `update.rs` — self-update via GitHub Releases API. `check_for_update` compares local version against latest release. `execute_update` downloads the binary with progress reporting and atomically replaces the current executable. Uses `ureq` for HTTP.
-- `verify.rs` — `verify_entry`/`verify_all` check stored checksums against files on drive
+- `verify.rs` — `verify_entry`/`verify_all` check stored checksums against files on drive (CLI). `recheck` is the parallel, stoppable version the app uses; it saves `checked_at` in the manifest
+- The manifest also keeps `past`: what was put back or taken off the list, for the history
 
 ### FFI layer (tuck-ffi)
 
 - `types.rs` — `Ffi*` mirror structs with `#[derive(uniffi::Record)]` and `From` impls in both directions
 - `error.rs` — `FfiTuckError` enum with `#[derive(uniffi::Error)]`, converts from `TuckError`
 - `progress.rs` — `FfiProgress` callback interface (`#[uniffi::export(callback_interface)]`) and `ProgressBridge` that implements core's `Progress` trait
-- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_items`, `scan_for_space`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_manifest_entries`, `load_pending`, `cleanup_pending`
+- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_paths`, `scan_for_space`, `recheck_drive`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_record`, `load_pending`, `cleanup_pending`
 
 ### macOS app (TuckApp/)
 

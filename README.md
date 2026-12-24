@@ -29,14 +29,16 @@ You need macOS 14 or newer.
 
 1. Plug in your drive and open the app.
 2. Drag in files or folders, or press the plus.
-3. Pick where they go on the drive: the same folders as on your Mac, a folder of your choice, or let Stash sort them.
+3. Stash sorts them into folders by type. You can pick another folder, or keep the same folders as on your Mac.
 4. Choose **Keep them** or **Delete them and free up space**.
 
 You can press Stop while it's copying. Nothing is deleted until every file has been copied and checked.
 
 To get something back, open **On my drive** and press **Put back**.
 
-**How sorting works:** files go into Images, Videos, Audio, Documents or Other. Five or more with the same name, like "Login page 1" to "Login page 6", get their own folder. Your own folders and code projects are never split up.
+**How sorting works:** code projects go in Projects and other folders in Folders, always whole. Loose files go into Images, Videos, Audio, Documents or Other. Five or more whose names start the same, like "Wizkid - Essence" and "Wizkid - Joro", get their own folder.
+
+**Check my files** reads everything on the drive again and tells you if anything has gone bad. **History** shows what you moved, when and where from.
 
 **Using iCloud?** If your Desktop and Documents sync with iCloud, moving files out also removes them from iCloud and your other Apple devices.
 
@@ -48,7 +50,7 @@ To get something back, open **On my drive** and press **Put back**.
 
 <table><tr>
 <td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/check-dark.png"><img src="docs/images/check-light.png" alt="The check screen, with Keep them and Delete them" width="100%"></picture><br><b>Keep or delete the originals</b></td>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/moving-dark.png"><img src="docs/images/moving-light.png" alt="Files copying, with the time left" width="100%"></picture><br><b>See the time left, or stop</b></td>
+<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/done-dark.png"><img src="docs/images/done-light.png" alt="The finished screen, showing the space freed" width="100%"></picture><br><b>See the space you got back</b></td>
 <td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/drive-dark.png"><img src="docs/images/drive-light.png" alt="Files on the drive, each with a Put back button" width="100%"></picture><br><b>Put anything back</b></td>
 </tr></table>
 
