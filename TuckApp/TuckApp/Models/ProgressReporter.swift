@@ -32,6 +32,8 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
     private let lock = NSLock()
     private var state = MovingState()
     private var stopping = false
+    /// Set before the copy starts.
+    var downloads: CloudDownloads?
 
     var snapshot: MovingState {
         lock.lock()
@@ -102,6 +104,10 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
     }
 
     func finishPhase() {}
+
+    func copied(path: String) {
+        downloads?.copied(path)
+    }
 
     func isCancelled() -> Bool {
         lock.lock()

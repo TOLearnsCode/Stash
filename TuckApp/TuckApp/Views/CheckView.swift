@@ -41,7 +41,7 @@ struct CheckView: View {
 
     private var speed: String {
         let missing = model.spaceMissing
-        return missing == 0 ? "That can be slow." : "Your Mac is nearly full, so it will be slower. Free up \(formatBytes(missing)) to speed it up."
+        return missing == 0 ? "That can be slow." : "Your Mac is nearly full, so it goes a bit at a time. Free up \(formatBytes(missing)) to speed it up."
     }
 
     private func note(_ text: String, _ symbol: String) -> some View {

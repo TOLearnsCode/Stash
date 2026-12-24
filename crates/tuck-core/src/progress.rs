@@ -12,6 +12,8 @@ pub trait Progress {
     fn files(&self, _count: usize) {}
     /// Work has started on this file. Several can be in progress at once.
     fn file(&self, _name: &str) {}
+    /// This file has been copied. The copy is checked later.
+    fn copied(&self, _source: &std::path::Path) {}
     /// Asked often. True makes the operation stop and clean up after itself.
     fn cancelled(&self) -> bool {
         false

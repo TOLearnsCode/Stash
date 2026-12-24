@@ -214,3 +214,11 @@ pub struct FfiScan {
     pub duplicates: Vec<FfiDuplicates>,
     pub unreadable: u64,
 }
+
+// --- Tidying ---
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTidyMove {
+    pub original_path: String,
+    pub folder: String,
+}

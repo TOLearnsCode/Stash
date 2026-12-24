@@ -102,7 +102,7 @@ pub fn plan_add_to(path: &Path, drive: &DriveInfo, force: bool, folder: Option<&
 }
 
 /// Something is there, even if it is a broken link or can't be read.
-fn exists(path: &Path) -> bool {
+pub(crate) fn exists(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
@@ -118,7 +118,7 @@ fn check_folder_name(folder: &str) -> TuckResult<()> {
 
 /// `path`, or "name 2.ext" and so on if that is taken. What is already on the
 /// drive may be the person's own, so it is never replaced.
-fn free_path(path: &Path, taken: &HashSet<String>) -> PathBuf {
+pub(crate) fn free_path(path: &Path, taken: &HashSet<String>) -> PathBuf {
     let is_free = |p: &Path| !exists(p) && !taken.contains(&p.to_string_lossy().to_lowercase());
     if is_free(path) {
         return path.to_path_buf();
@@ -245,7 +245,7 @@ fn copy_and_record(
     // Step 4: If anything was saved, added or removed meanwhile, the copy is
     // already out of date and the original must not be deleted.
     for (plan, inv) in plans.iter().zip(&inventories) {
-        if transfer::inventory_without(&plan.original_path, &plan.left_out)? != *inv {
+        if !transfer::inventory_without(&plan.original_path, &plan.left_out)?.same_contents(inv) {
             return Err(TuckError::Other(format!(
                 "{} changed while it was being copied. Nothing was deleted. Close any apps using it and try again.",
                 plan.original_path.display()
@@ -270,6 +270,7 @@ fn copy_and_record(
             drive_name: plan.drive_name.clone(),
             symlinks: inv.symlinks,
             left_out: plan.left_out.clone(),
+            moving_to: None,
             location: target.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned()),
         };
         manifest.add_entry(entry.clone())?;
@@ -356,7 +357,7 @@ pub fn matches_archive_except(
         }
     }
     // Nothing may have changed while it was being checked.
-    Ok(transfer::inventory_without(&original, left_out)? == inv)
+    Ok(transfer::inventory_without(&original, left_out)?.same_contents(&inv))
 }
 
 /// Delete the local copy of an archived path.

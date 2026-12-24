@@ -59,6 +59,9 @@ final class StashModel {
     var message = ""
     /// What the finished screen says.
     var finished = (title: "", text: "", speed: "")
+    /// What tidying the drive would do, while the person decides.
+    var tidyPlan: [FfiTidyMove]?
+    var isTidying = false
     /// Space the last move gave back, measured. Zero if there is none to show.
     var freed: UInt64 = 0
 
@@ -94,6 +97,7 @@ final class StashModel {
             destination = .sorted
             message = ""
             damaged = [:]
+            tidyPlan = nil
         }
         drive = new
         if let new { UserDefaults.standard.set(new.name, forKey: "drive") }
@@ -203,7 +207,7 @@ final class StashModel {
     private var onlyInICloud: UInt64 { queue.reduce(0) { $0 + $1.toDownload } }
     var toDownload: UInt64 { onlyInICloud - min(onlyInICloud, leftOut.reduce(0) { $0 + $1.toDownload }) }
     /// How much more free space would let every download start at once.
-    var spaceMissing: UInt64 { toDownload - min(toDownload, Self.roomForDownloads) }
+    var spaceMissing: UInt64 { toDownload - min(toDownload, roomForDownloads(path: NSHomeDirectory())) }
     /// Files that are only in iCloud take no space on the Mac.
     var spaceToFree: UInt64 { totalSize - min(totalSize, onlyInICloud) }
 
@@ -220,7 +224,55 @@ final class StashModel {
         case .same: return queue.map { _ in nil }
         case .folder(let name): return queue.map { _ in name }
         case .new: return queue.map { _ in newFolderName.trimmingCharacters(in: .whitespaces) }
-        case .sorted: return sortPaths(paths: queue.map(\.path))
+        case .sorted: return sortPaths(paths: queue.map(\.path), onDrive: filesInTypeFolders)
+        }
+    }
+
+    /// Names that new files can form a group with. Folders that the person
+    /// named are their own business.
+    private var filesInTypeFolders: [String] {
+        guard let drive else { return [] }
+        let queued = Set(queue.map(\.path))
+        return entries.filter { entry in
+            let inside = entry.drivePath.dropFirst(drive.rootPath.count).split(separator: "/").first.map(String.init) ?? ""
+            return !entry.isDirectory && !entry.missing && !queued.contains(entry.originalPath)
+                && ["Users", "Images", "Videos", "Audio", "Documents", "Other"].contains(inside)
+        }.map { ($0.originalPath as NSString).lastPathComponent }
+    }
+
+    // MARK: Tidying
+
+    /// Works out what would move, for the person to agree to first.
+    func planTidying() {
+        guard let drive else { return }
+        message = ""
+        do {
+            let moves = try planTidy(drive: drive)
+            if moves.isEmpty { message = "Everything is already tidy." } else { tidyPlan = moves }
+        } catch {
+            show(error, title: "Couldn't Look at the Drive")
+        }
+    }
+
+    func tidy() {
+        guard let drive, let plan = tidyPlan else { return }
+        isTidying = true
+        Task.detached {
+            let result = Result { try tidyDrive(drive: drive) }
+            await MainActor.run {
+                self.isTidying = false
+                self.tidyPlan = nil
+                switch result {
+                case .success(let stuck) where stuck.isEmpty:
+                    self.message = "Tidied up. \(plan.count) \(plan.count == 1 ? "thing" : "things") moved."
+                case .success(let stuck):
+                    let names = stuck.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                    self.problem = Problem(title: "Some Things Stayed Put", message: "These couldn't be moved, and are safe where they were: \(names).")
+                case .failure(let error):
+                    self.show(error, title: "Couldn't Finish Tidying")
+                }
+                self.loadDrive()
+            }
         }
     }
 
@@ -282,8 +334,12 @@ final class StashModel {
             let name = (path as NSString).lastPathComponent
             throw FfiTuckError.Other(message: "The copy of \(name) already on the drive isn't the same as the one on your Mac. Rename yours to keep both.")
         }
-        askForDownloads(plans, reporter)
-        if !plans.isEmpty { try executeBatch(plans: plans, progress: reporter) }
+        if !plans.isEmpty {
+            let downloads = CloudDownloads(plans: plans)
+            reporter.downloads = downloads
+            defer { downloads.finish() }
+            try executeBatch(plans: plans, progress: reporter)
+        }
         if keep || reporter.isCancelled() { return true }
 
         reporter.tidy()
@@ -295,12 +351,6 @@ final class StashModel {
             throw LeftBehind(names: stuck)
         }
         return false
-    }
-
-    /// How much can be downloaded ahead while leaving the Mac 1 GB to work with.
-    nonisolated static var roomForDownloads: UInt64 {
-        let free = macFreeNow
-        return free - min(free, 1_000_000_000)
     }
 
     /// Really free right now, without what macOS could clear if it had to.
@@ -322,31 +372,6 @@ final class StashModel {
                     ? "macOS can take a while to give all the space back. Your Mac has \(macFree) free."
                     : "Your Mac now has \(macFree) free."
                 try? await Task.sleep(for: .seconds(1))
-            }
-        }
-    }
-
-    /// Asks iCloud for the missing files up front, so many are on their way
-    /// while others are being copied. macOS ignores this for a whole folder,
-    /// so it has to be file by file.
-    nonisolated private static func askForDownloads(_ plans: [FfiAddPlan], _ reporter: ProgressReporter) {
-        Task.detached(priority: .userInitiated) {
-            let files = plans
-                .flatMap { filesToDownload(path: $0.originalPath, leftOut: $0.leftOut) }
-                .map { path -> (url: URL, size: UInt64) in
-                    let url = URL(fileURLWithPath: path)
-                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                    // Even a tiny file takes up a 4 KB block.
-                    return (url, UInt64(max(size, 4096)))
-                }
-                // Smallest first: those spend the most time waiting per byte.
-                .sorted { $0.size < $1.size }
-            // Whatever doesn't fit is fetched by the copy itself, a few at a time.
-            var room = roomForDownloads
-            for file in files {
-                if reporter.isCancelled() || file.size > room { return }
-                room -= file.size
-                try? FileManager.default.startDownloadingUbiquitousItem(at: file.url)
             }
         }
     }
@@ -409,6 +434,7 @@ final class StashModel {
         let reporter = ProgressReporter()
         progress = reporter
         message = ""
+        tidyPlan = nil
         screen = .moving
         return reporter
     }

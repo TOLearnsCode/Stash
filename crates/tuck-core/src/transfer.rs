@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Condvar, Mutex};
 
 use filetime::FileTime;
 use walkdir::WalkDir;
@@ -30,6 +30,36 @@ pub struct FileItem {
     pub rel: String,
     pub size: u64,
     pub mtime: FileTime,
+}
+
+/// Limits how much is being downloaded from iCloud at once, so that a folder
+/// bigger than the free space on the Mac can still be copied bit by bit.
+struct Gate {
+    limit: u64,
+    busy: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl Gate {
+    fn new(limit: u64) -> Self {
+        Gate { limit, busy: Mutex::new(0), freed: Condvar::new() }
+    }
+
+    /// Waits for room. One file is always let through, however big.
+    fn enter(&self, size: u64, report: &Tick) -> TuckResult<()> {
+        let mut busy = self.busy.lock().unwrap();
+        while *busy > 0 && *busy + size > self.limit {
+            report(0)?;
+            busy = self.freed.wait_timeout(busy, std::time::Duration::from_millis(100)).unwrap().0;
+        }
+        *busy += size;
+        Ok(())
+    }
+
+    fn leave(&self, size: u64) {
+        *self.busy.lock().unwrap() -= size;
+        self.freed.notify_all();
+    }
 }
 
 /// How names are spelled on one side of a copy. See `drive_name`.
@@ -54,6 +84,16 @@ pub struct Inventory {
     pub dirs: Vec<(String, FileTime)>,
     pub files: Vec<FileItem>,
     pub symlinks: Vec<SymlinkRecord>,
+}
+
+impl Inventory {
+    /// The same files, unchanged. Folder dates are ignored: macOS may touch
+    /// them by itself, and anything added or removed shows up anyway.
+    pub fn same_contents(&self, other: &Inventory) -> bool {
+        self.files == other.files
+            && self.symlinks == other.symlinks
+            && self.dirs.iter().map(|(rel, _)| rel).eq(other.dirs.iter().map(|(rel, _)| rel))
+    }
 }
 
 fn join(root: &Path, rel: &str) -> PathBuf {
@@ -125,6 +165,7 @@ pub(crate) type Tick<'a> = dyn Fn(u64) -> TuckResult<()> + 'a;
 enum Report {
     File(String),
     Bytes(u64),
+    Done(usize),
 }
 
 fn file_name(root: &Path, rel: &str) -> String {
@@ -148,7 +189,7 @@ where
     R: Send,
     F: Fn(&T, &Tick) -> TuckResult<R> + Sync,
 {
-    run_on(worker_count(), items, progress, name, work)
+    run_on(worker_count(), items, progress, name, |_| {}, work)
 }
 
 fn run_on<T, R, F>(
@@ -156,6 +197,7 @@ fn run_on<T, R, F>(
     items: &[T],
     progress: Option<&dyn Progress>,
     name: impl Fn(&T) -> String + Sync,
+    done: impl Fn(&T),
     work: F,
 ) -> TuckResult<Vec<R>>
 where
@@ -187,7 +229,10 @@ where
                     let Some(item) = items.get(i) else { break };
                     let _ = tx.send(Report::File(name(item)));
                     match work(item, &report) {
-                        Ok(r) => results.lock().unwrap().push((i, r)),
+                        Ok(r) => {
+                            results.lock().unwrap().push((i, r));
+                            let _ = tx.send(Report::Done(i));
+                        }
                         Err(e) => {
                             // Recorded before the others are told to stop, so the
                             // real reason is the one that is kept.
@@ -200,10 +245,13 @@ where
         }
         drop(tx);
         for report in rx {
+            if let Report::Done(i) = report {
+                done(&items[i]);
+            }
             match (progress, report) {
                 (Some(p), Report::Bytes(bytes)) => p.advance(bytes),
                 (Some(p), Report::File(name)) => p.file(&name),
-                (None, _) => {}
+                _ => {}
             }
             if progress.is_some_and(|p| p.cancelled()) {
                 stop.store(true, Ordering::Relaxed);
@@ -392,16 +440,32 @@ pub fn copy_files(jobs: &[CopyJob], progress: Option<&dyn Progress>) -> TuckResu
     // Reading a file that is only in iCloud makes macOS fetch it first.
     let online = |j: &CopyJob| fs::symlink_metadata(&j.src).is_ok_and(|m| crate::copy::only_in_icloud(&m));
     // Those go last, so the downloads get a head start while the rest is copied.
-    let (last, first): (Vec<usize>, Vec<usize>) = (0..jobs.len()).partition(|&i| online(&jobs[i]));
+    let (mut last, first): (Vec<usize>, Vec<usize>) = (0..jobs.len()).partition(|&i| online(&jobs[i]));
+    // Smallest first, the same order the app asks for them in.
+    last.sort_by_key(|&i| jobs[i].size);
+    let gate = Gate::new(last.first().map_or(u64::MAX, |&i| crate::drive::room_for_downloads(&jobs[i].src)));
     let workers = if last.is_empty() { worker_count() } else { ICLOUD_WORKERS };
     let order: Vec<usize> = first.into_iter().chain(last).collect();
     let name = |&i: &usize| {
         let name = file_name(&jobs[i].src, &jobs[i].rel);
         if online(&jobs[i]) { format!("Downloading from iCloud: {name}") } else { name }
     };
-    let copied = run_on(workers, &order, progress, name, |&i, report| {
+    let done = |&i: &usize| {
+        if let Some(p) = progress {
+            p.copied(&jobs[i].src);
+        }
+    };
+    let copied = run_on(workers, &order, progress, name, done, |&i, report| {
         let j = &jobs[i];
-        let (hash, size_bytes) = copy_one(&j.src, &j.dst, j.size, j.mtime, report)?;
+        let held = online(j);
+        if held {
+            gate.enter(j.size, report)?;
+        }
+        let result = copy_one(&j.src, &j.dst, j.size, j.mtime, report);
+        if held {
+            gate.leave(j.size);
+        }
+        let (hash, size_bytes) = result?;
         let mode = fs::metadata(&j.src).io_context(&j.src)?.permissions().mode() & 0o7777;
         Ok((i, FileChecksum { relative_path: j.rel.clone(), hash, size_bytes, mode: Some(mode) }))
     });
@@ -475,4 +539,36 @@ pub fn verify_paths(checks: &[(PathBuf, &FileChecksum)], progress: Option<&dyn P
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gate_keeps_to_its_limit_but_never_gets_stuck() {
+        let gate = Gate::new(100);
+        let (now, most) = (Mutex::new(0u64), Mutex::new(0u64));
+        std::thread::scope(|s| {
+            for size in [30, 60, 50, 500, 10, 90, 40, 20] {
+                let (gate, now, most) = (&gate, &now, &most);
+                s.spawn(move || {
+                    gate.enter(size, &|_| Ok(())).unwrap();
+                    {
+                        let mut now = now.lock().unwrap();
+                        *now += size;
+                        let mut most = most.lock().unwrap();
+                        assert!(*now <= 100 || size == 500 || *now == size, "{now}");
+                        *most = (*most).max(*now);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    *now.lock().unwrap() -= size;
+                    gate.leave(size);
+                });
+            }
+        });
+        assert_eq!(*most.lock().unwrap(), 500, "the big one still got through, alone");
+        gate.enter(100, &|_| Ok(())).unwrap();
+        assert!(gate.enter(1, &|_| Err(TuckError::Cancelled)).is_err(), "Stop works while waiting");
+    }
 }

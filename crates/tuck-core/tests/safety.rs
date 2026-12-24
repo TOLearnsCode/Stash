@@ -382,3 +382,63 @@ fn rechecking_finds_bad_files_and_the_history_remembers() {
     assert_eq!(m.past.len(), 1);
     assert!(m.past[0].put_back && m.past[0].original_path == t.src);
 }
+
+#[test]
+fn tidying_moves_only_what_it_should_and_survives_being_cut_short() {
+    use tuck_core::tidy::{plan_tidy, tidy};
+    use tuck_core::verify::recheck;
+    let t = setup();
+    let home = t.src.parent().unwrap().to_path_buf();
+    fs::write(t.src.join("package.json"), "{}").unwrap();
+    let song = |n: &str| {
+        let p = home.join(n);
+        fs::write(&p, n).unwrap();
+        p
+    };
+    let add = |p: &Path, folder: Option<&str>| {
+        execute_add(&plan_add_to(p, &t.drive, false, folder).unwrap(), None).unwrap();
+    };
+    // Two mirrored in the old way, three loose, one in a folder of their own.
+    let root = t.drive.root_path.clone();
+    let mirrored = [song("Wizkid - Essence.mp3"), song("Wizkid - Joro.wav")];
+    for p in &mirrored {
+        add(p, Some("Users/me/Music"));
+    }
+    for n in ["Wizkid - Smile.mp3", "Wizkid - Ginger.mp3", "Wizkid - True Love.mp3"] {
+        add(&song(n), Some("Audio"));
+    }
+    add(&song("Wizkid - Mine.mp3"), Some("My music"));
+    add(&t.src, Some("Users/me/Documents"));
+    // Something of the person's own is in the way, and Finder left a file.
+    fs::create_dir_all(root.join("Projects/proj")).unwrap();
+    fs::write(root.join("Projects/proj/mine"), "mine").unwrap();
+    fs::write(root.join("Users/me/Documents/.DS_Store"), "").unwrap();
+
+    assert_eq!(plan_tidy(&t.drive).unwrap().len(), 6);
+    assert!(root.join("Users/me/Music").exists(), "planning changes nothing");
+    assert!(tidy(&t.drive).unwrap().is_empty());
+    assert_eq!(fs::read_dir(root.join("Audio/Wizkid")).unwrap().count(), 5);
+    assert!(root.join("My music/Wizkid - Mine.mp3").exists());
+    assert!(root.join("Projects/proj 2/a.txt").exists());
+    assert_eq!(fs::read(root.join("Projects/proj/mine")).unwrap(), b"mine");
+    assert!(!root.join("Users").exists());
+    assert!(recheck(&t.drive, None).unwrap().is_empty());
+    assert!(plan_tidy(&t.drive).unwrap().is_empty(), "doing it again changes nothing");
+
+    // Cut short between moving a file and writing that down.
+    let mut m = Manifest::load(&root).unwrap();
+    let entry = m.entries.iter_mut().find(|e| e.original_path == mirrored[0]).unwrap();
+    entry.location = Some("Users/me/Music/Wizkid - Essence.mp3".into());
+    entry.moving_to = Some("Audio/Wizkid/Wizkid - Essence.mp3".into());
+    m.save(&root).unwrap();
+    assert!(recheck(&t.drive, None).unwrap().is_empty());
+    tidy(&t.drive).unwrap();
+    let m = Manifest::load(&root).unwrap();
+    assert!(m.entries.iter().all(|e| e.moving_to.is_none() && e.path_on(&root).exists()));
+
+    // And it all still goes back.
+    let before = inventory(&t.src).unwrap();
+    delete_local(&t.src).unwrap();
+    execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).unwrap();
+    assert!(inventory(&t.src).unwrap().files == before.files);
+}

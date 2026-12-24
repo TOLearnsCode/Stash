@@ -14,6 +14,9 @@ const KINDS: &[(&str, &[&str])] = &[
     ("Documents", &["pdf", "doc", "docx", "txt", "md", "rtf", "pages", "ppt", "pptx", "key", "xls", "xlsx", "numbers", "csv"]),
 ];
 
+/// Every folder that sorting uses.
+pub const TYPE_FOLDERS: &[&str] = &["Projects", "Folders", "Images", "Videos", "Audio", "Documents", "Other"];
+
 fn kind(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
     KINDS.iter().find(|(_, list)| list.contains(&ext.as_str())).map_or("Other", |(kind, _)| kind)

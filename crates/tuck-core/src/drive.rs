@@ -115,6 +115,13 @@ pub fn available_space(path: &Path) -> TuckResult<u64> {
     fs2::available_space(path).io_context(path)
 }
 
+/// How much may be downloaded from iCloud at once: all but 1 GB of what is
+/// free, or half of it on a very full Mac.
+pub fn room_for_downloads(path: &Path) -> u64 {
+    let free = available_space(path).unwrap_or(0);
+    free.saturating_sub(1_000_000_000).max(free / 2)
+}
+
 /// Check that `path` has at least `needed_bytes` of free space.
 /// Returns `Ok(())` if sufficient, or `Err(InsufficientSpace)` otherwise.
 pub fn check_space(path: &Path, needed_bytes: u64) -> TuckResult<()> {

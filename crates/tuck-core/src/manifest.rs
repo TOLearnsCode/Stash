@@ -46,15 +46,24 @@ pub struct ArchiveEntry {
     /// Folders inside it that the person chose not to copy (see `rebuild`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
+    /// Set while tidying is moving it to a new `location`. If that was cut
+    /// short, the item is in one of the two places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_to: Option<String>,
 }
 
 impl ArchiveEntry {
     /// The entry's file or folder on the drive.
     pub fn path_on(&self, root: &Path) -> PathBuf {
-        match &self.location {
-            // Never follow a record out of the drive.
-            Some(l) if !l.is_empty() && Path::new(l).components().all(|c| matches!(c, Component::Normal(_))) => root.join(l),
-            _ => archive_path_on_drive(root, &self.original_path),
+        // Never follow a record out of the drive.
+        let inside = |l: &&String| !l.is_empty() && Path::new(l).components().all(|c| matches!(c, Component::Normal(_)));
+        let path = match self.location.as_ref().filter(inside) {
+            Some(l) => root.join(l),
+            None => archive_path_on_drive(root, &self.original_path),
+        };
+        match self.moving_to.as_ref().filter(inside).map(|l| root.join(l)) {
+            Some(new) if path.symlink_metadata().is_err() && new.symlink_metadata().is_ok() => new,
+            _ => path,
         }
     }
 }
@@ -190,6 +199,7 @@ mod tests {
             symlinks: Vec::new(),
             location: None,
             left_out: Vec::new(),
+            moving_to: None,
         }
     }
 

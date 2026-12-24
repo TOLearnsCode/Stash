@@ -47,6 +47,7 @@ enum Demo {
             model.past = [FfiPastEntry(originalPath: "\(home)/Movies/Drone clips", sizeBytes: 5_100_000_000, archivedAt: 1_797_840_000, endedAt: 1_798_021_000, putBack: true)]
             model.checkedAt = Date(timeIntervalSince1970: 1_798_120_000)
             model.freed = 0
+            model.tidyPlan = nil
             showHistory = false
             model.pending = nil
             model.problem = nil
@@ -86,6 +87,12 @@ enum Demo {
             ("history", {
                 set(.drive)
                 showHistory = true
+            }),
+            ("tidy", {
+                set(.drive)
+                model.tidyPlan = [("Documents/Coursework site", "Projects"), ("Documents/Year 1 notes", "Folders"), ("Movies/Holiday.mov", "Videos")]
+                    .map { FfiTidyMove(originalPath: "\(home)/\($0.0)", folder: $0.1) }
+                    + ["Essence.mp3", "Joro.wav", "Smile.flac", "Ginger.mp3", "Mine.mp3"].map { FfiTidyMove(originalPath: "\(home)/Music/Wizkid - \($0)", folder: "Audio/Wizkid") }
             }),
             ("cleanstart", { set(.clean) }),
             ("clean", {
@@ -138,10 +145,10 @@ enum Demo {
             let urls = (try? FileManager.default.contentsOfDirectory(at: files, includingPropertiesForKeys: nil)) ?? []
             return Dictionary(uniqueKeysWithValues: urls.map { ($0.lastPathComponent, (try? Data(contentsOf: $0)) ?? Data()) })
         }
-        func send(keep: Bool) async {
+        func send(keep: Bool, to destination: Destination = .sorted) async {
             model.add(before.keys.sorted().map { files.appendingPathComponent($0) })
             for _ in 0..<100 where model.queue.contains(where: { $0.size == nil }) { try? await Task.sleep(for: .milliseconds(50)) }
-            model.destination = .sorted
+            model.destination = destination
             model.keepOriginals = keep
             model.start()
         }
@@ -156,13 +163,20 @@ enum Demo {
         await wait(for: .check)
         check(model.screen == .check && model.problem == nil && model.entries.isEmpty && contents() == before, "Stop leaves everything as it was")
 
-        await send(keep: true)
+        await send(keep: true, to: .same)
         await wait(for: .done)
         check(model.entries.count == before.count && contents() == before, "copy keeps the originals")
 
         await send(keep: false)
         await wait(for: .done)
         check(contents().isEmpty, "move deletes the originals")
+        model.screen = .drive
+        model.planTidying()
+        check(model.tidyPlan?.count == before.count, "it plans to tidy everything")
+        model.tidy()
+        for _ in 0..<100 where model.isTidying { try? await Task.sleep(for: .milliseconds(100)) }
+        check(model.problem == nil && model.entries.count == before.count && !model.entries.contains(where: \.missing), "tidying keeps every file")
+        model.screen = .done
         let places = Set(model.entries.map { $0.folder(on: model.drive!) })
         check(places == ["Images / Login page", "Other"], "sorted into \(places.sorted())")
 

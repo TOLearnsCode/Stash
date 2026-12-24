@@ -67,12 +67,17 @@ struct DriveView: View {
                         Button("Check my files") { model.recheck() }
                             .buttonStyle(.smallQuiet)
                             .help("Reads everything on the drive again to see that it's still fine")
+                        Button("Tidy") { model.planTidying() }
+                            .buttonStyle(.smallQuiet)
+                            .disabled(model.isTidying)
+                            .help("Sorts what's already on the drive into folders by type")
                     }
                     Spacer()
                     if let checked = model.checkedAt {
                         Text("All fine on \(checked.formatted(date: .abbreviated, time: .omitted))").font(.system(size: 12)).foregroundStyle(Color.quiet)
                     }
                 }
+                if let plan = model.tidyPlan { TidyPanel(plan: plan) }
                 if !model.damaged.isEmpty {
                     Label("Some files on the drive have changed or can't be read. If you have another copy, use that and move it again.", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 13)).foregroundStyle(Color.warning).fixedSize(horizontal: false, vertical: true)
@@ -88,6 +93,45 @@ struct DriveView: View {
         } footer: {
             EmptyView()
         }
+    }
+}
+
+/// What tidying will do, before it does it.
+private struct TidyPanel: View {
+    @Environment(StashModel.self) private var model
+    let plan: [FfiTidyMove]
+    @State private var showAll = false
+
+    private var folders: [(name: String, items: [String])] {
+        Dictionary(grouping: plan, by: \.folder)
+            .map { (name: $0.key.replacingOccurrences(of: "/", with: " / "), items: $0.value.map { ($0.originalPath as NSString).lastPathComponent }) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tidy \(plan.count) \(plan.count == 1 ? "thing" : "things")?").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            ForEach(showAll ? folders : Array(folders.prefix(5)), id: \.name) { folder in
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(folder.name).font(.system(size: 13, weight: .medium)).frame(width: 150, alignment: .leading).lineLimit(1).truncationMode(.middle)
+                    Text(folder.items.count > 3 ? "\(folder.items.prefix(2).joined(separator: ", ")) and \(folder.items.count - 2) more" : folder.items.joined(separator: ", "))
+                        .font(.system(size: 13)).foregroundStyle(Color.quiet).lineLimit(2)
+                }
+            }
+            if folders.count > 5 {
+                Button(showAll ? "Show fewer" : "Show all \(folders.count) folders") { showAll.toggle() }.buttonStyle(.smallQuiet)
+            }
+            Text("Nothing is copied or deleted. Folders you named yourself stay as they are, and Put back still works.")
+                .font(.system(size: 12)).foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Cancel") { model.tidyPlan = nil }.buttonStyle(.quiet).keyboardShortcut(.cancelAction)
+                Button(model.isTidying ? "Tidying" : "Tidy up") { model.tidy() }
+                    .buttonStyle(MainButtonStyle(wide: true)).keyboardShortcut(.defaultAction)
+            }
+            .disabled(model.isTidying)
+        }
+        .padding(18)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

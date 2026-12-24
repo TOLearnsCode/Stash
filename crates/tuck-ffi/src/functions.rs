@@ -9,7 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiDamaged, FfiDriveRecord, FfiDuplicates, FfiPastEntry, FfiPendingOperation, FfiRebuildable, FfiScan};
+use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiDamaged, FfiDriveRecord, FfiDuplicates, FfiPastEntry, FfiPendingOperation, FfiRebuildable, FfiScan, FfiTidyMove};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -100,10 +100,11 @@ pub fn execute_batch(plans: Vec<FfiAddPlan>, progress: Option<Box<dyn FfiProgres
     archive::execute_batch(&plans, progress_ref).map(|_| ()).map_err(Into::into)
 }
 
-/// The folder on the drive for each of these, in order.
+/// The folder on the drive for each of these, in order. `on_drive` holds the
+/// names of files already there, which count towards a group.
 #[uniffi::export]
-pub fn sort_paths(paths: Vec<String>) -> Vec<String> {
-    let items: Vec<_> = paths
+pub fn sort_paths(paths: Vec<String>, on_drive: Vec<String>) -> Vec<String> {
+    let mut items: Vec<_> = paths
         .iter()
         .map(|p| {
             let path = Path::new(p);
@@ -111,7 +112,10 @@ pub fn sort_paths(paths: Vec<String>) -> Vec<String> {
             (name, tuck_core::sort::item_kind(path))
         })
         .collect();
-    tuck_core::sort::sort_items(&items)
+    items.extend(on_drive.into_iter().map(|name| (name, tuck_core::sort::ItemKind::File)));
+    let mut folders = tuck_core::sort::sort_items(&items);
+    folders.truncate(paths.len());
+    folders
 }
 
 /// Reads everything on the drive again. Returns what is no longer right.
@@ -212,4 +216,27 @@ pub fn cleanup_pending(drive_root: String) -> Result<(), FfiTuckError> {
         PendingOperation::cleanup(Path::new(&drive_root), &op).map_err(FfiTuckError::from)?;
     }
     Ok(())
+}
+
+/// What tidying the drive would move, and where to.
+#[uniffi::export]
+pub fn plan_tidy(drive: FfiDriveInfo) -> Result<Vec<FfiTidyMove>, FfiTuckError> {
+    let moves = tuck_core::tidy::plan_tidy(&drive.into())?;
+    Ok(moves
+        .into_iter()
+        .map(|m| FfiTidyMove { original_path: m.original_path.to_string_lossy().into_owned(), folder: m.folder })
+        .collect())
+}
+
+/// Moves them. Returns the ones that could not be moved.
+#[uniffi::export]
+pub fn tidy_drive(drive: FfiDriveInfo) -> Result<Vec<String>, FfiTuckError> {
+    let stuck = tuck_core::tidy::tidy(&drive.into())?;
+    Ok(stuck.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+/// How much may be downloaded from iCloud at once.
+#[uniffi::export]
+pub fn room_for_downloads(path: String) -> u64 {
+    drive::room_for_downloads(Path::new(&path))
 }

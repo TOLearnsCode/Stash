@@ -11,6 +11,8 @@ pub trait FfiProgress: Send + Sync {
     /// The file being worked on, a few times a second at most. `number` counts
     /// from 1 within the current phase.
     fn file(&self, name: String, number: u64, total: u64);
+    /// This file has been copied. The copy is checked later.
+    fn copied(&self, path: String);
     /// Asked often: true stops the operation, which cleans up after itself.
     fn is_cancelled(&self) -> bool;
     /// A fresh estimate, already worded for people: "about 1 min 30 sec left".
@@ -70,6 +72,10 @@ impl tuck_core::progress::Progress for ProgressBridge {
         }
         named.told = Some(now);
         self.inner.file(name.to_string(), named.number, named.total);
+    }
+
+    fn copied(&self, source: &std::path::Path) {
+        self.inner.copied(source.to_string_lossy().into_owned());
     }
 
     fn cancelled(&self) -> bool {
