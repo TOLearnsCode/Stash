@@ -3,8 +3,9 @@ use std::path::Path;
 use crate::checksum;
 use crate::drive::{drive_name, DriveInfo};
 use crate::error::{TuckError, TuckResult};
-use crate::manifest::{ArchiveEntry, Manifest};
+use crate::manifest::{ArchiveEntry, FileChecksum, Manifest};
 use crate::progress::Progress;
+use crate::transfer::{hash_uncached, run_parallel};
 
 /// Result of verifying a single archive entry.
 #[derive(Debug)]
@@ -99,6 +100,63 @@ pub fn verify_all(
     }
 
     Ok(results)
+}
+
+/// Files of one item that are no longer what was copied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Damaged {
+    pub original_path: std::path::PathBuf,
+    /// Relative to the item. Empty for the item itself.
+    pub files: Vec<String>,
+}
+
+/// Reads everything on the drive again and compares it with what was copied.
+/// Keeps going after a bad file. Items whose copy is gone altogether are left
+/// out, because the list already shows those. Changes no files.
+pub fn recheck(drive: &DriveInfo, progress: Option<&dyn Progress>) -> TuckResult<Vec<Damaged>> {
+    let root = &drive.root_path;
+    let manifest = Manifest::load(root)?;
+    let present: Vec<&ArchiveEntry> =
+        manifest.entries.iter().filter(|e| e.path_on(root).symlink_metadata().is_ok()).collect();
+    let mut checks: Vec<(usize, std::path::PathBuf, &FileChecksum)> = Vec::new();
+    for (i, entry) in present.iter().enumerate() {
+        let base = entry.path_on(root);
+        for cs in &entry.checksums {
+            let path = if cs.relative_path.is_empty() { base.clone() } else { base.join(drive_name(&cs.relative_path)) };
+            checks.push((i, path, cs));
+        }
+    }
+    if let Some(p) = progress {
+        p.start_phase("Checking the drive", checks.iter().map(|(_, _, cs)| cs.size_bytes).sum());
+    }
+    let name = |(_, path, _): &(usize, std::path::PathBuf, &FileChecksum)| {
+        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    };
+    let fine = run_parallel(&checks, progress, name, |(_, path, cs), report| match hash_uncached(path, report) {
+        Ok(hash) => Ok(hash == cs.hash),
+        Err(TuckError::Cancelled) => Err(TuckError::Cancelled),
+        Err(_) => Ok(false),
+    })?;
+    if let Some(p) = progress {
+        p.finish_phase();
+    }
+    // Unplugged halfway: that says nothing about the files.
+    if !Manifest::path_on_drive(root).exists() {
+        return Err(TuckError::DriveNotConnected(drive.name.clone()));
+    }
+
+    let mut damaged: Vec<Damaged> = Vec::new();
+    for ((i, _, cs), _) in checks.iter().zip(fine).filter(|(_, fine)| !fine) {
+        let original_path = &present[*i].original_path;
+        match damaged.last_mut() {
+            Some(last) if last.original_path == *original_path => last.files.push(cs.relative_path.clone()),
+            _ => damaged.push(Damaged { original_path: original_path.clone(), files: vec![cs.relative_path.clone()] }),
+        }
+    }
+    let mut manifest = Manifest::load(root)?;
+    manifest.checked_at = damaged.is_empty().then(chrono::Utc::now);
+    manifest.save(root)?;
+    Ok(damaged)
 }
 
 /// Check the status of a path: is it archived on the given drive?

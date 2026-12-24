@@ -39,10 +39,16 @@ final class StashModel {
     var drives: [FfiDriveInfo] = []
     var drive: FfiDriveInfo?
     var entries: [FfiArchiveEntry] = []
+    /// What used to be on the drive.
+    var past: [FfiPastEntry] = []
+    /// When every file on the drive was last found to be fine.
+    var checkedAt: Date?
+    /// Files that went bad on the drive, by the item they belong to.
+    var damaged: [String: [String]] = [:]
     /// Folders already on the drive that files can go into.
     var driveFolders: [String] = []
     var queue: [QueueItem] = []
-    var destination = Destination.same
+    var destination = Destination.sorted
     var newFolderName = ""
     var keepOriginals = true
     var leaveOutRebuildable = false
@@ -53,6 +59,8 @@ final class StashModel {
     var message = ""
     /// What the finished screen says.
     var finished = (title: "", text: "", speed: "")
+    /// Space the last move gave back, measured. Zero if there is none to show.
+    var freed: UInt64 = 0
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
@@ -83,8 +91,9 @@ final class StashModel {
 
     func choose(_ new: FfiDriveInfo?) {
         if new?.name != drive?.name {
-            destination = .same
+            destination = .sorted
             message = ""
+            damaged = [:]
         }
         drive = new
         if let new { UserDefaults.standard.set(new.name, forKey: "drive") }
@@ -94,13 +103,18 @@ final class StashModel {
     func loadDrive() {
         guard let drive else {
             entries = []
+            past = []
+            checkedAt = nil
             driveFolders = []
             pending = nil
             return
         }
         do {
             pending = try loadPending(driveRoot: drive.rootPath)
-            entries = try loadManifestEntries(driveRoot: drive.rootPath)
+            let record = try loadRecord(driveRoot: drive.rootPath)
+            entries = record.entries
+            past = record.past
+            checkedAt = record.checkedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         } catch {
             show(error, title: "Couldn't Read the Drive")
         }
@@ -206,7 +220,7 @@ final class StashModel {
         case .same: return queue.map { _ in nil }
         case .folder(let name): return queue.map { _ in name }
         case .new: return queue.map { _ in newFolderName.trimmingCharacters(in: .whitespaces) }
-        case .sorted: return sortItems(items: queue.map { FfiSortItem(name: $0.name, isDirectory: $0.isDirectory) })
+        case .sorted: return sortPaths(paths: queue.map(\.path))
         }
     }
 
@@ -218,6 +232,8 @@ final class StashModel {
         let keep = keepOriginals
         let leaveOut = leaveOutRebuildable && !rebuildable.isEmpty
         let total = sizeToCopy
+        let freeBefore = Self.macFreeNow
+        let expected = spaceToFree
         let reporter = begin()
         Task.detached {
             do {
@@ -228,7 +244,7 @@ final class StashModel {
                 await MainActor.run {
                     if !kept { self.cleaner.remove(jobs.map(\.path)) }
                     self.queue = []
-                    self.destination = .same
+                    self.destination = .sorted
                     self.newFolderName = ""
                     self.leaveOutRebuildable = false
                     self.finished = (
@@ -236,7 +252,9 @@ final class StashModel {
                         kept ? "Your originals are still on your Mac." : "Your Mac now has \(self.macFree) free.",
                         speed
                     )
+                    self.freed = 0
                     self.end(.done)
+                    if !kept { self.measureFreed(since: freeBefore, expected: expected) }
                 }
             } catch {
                 await MainActor.run {
@@ -281,9 +299,31 @@ final class StashModel {
 
     /// How much can be downloaded ahead while leaving the Mac 1 GB to work with.
     nonisolated static var roomForDownloads: UInt64 {
+        let free = macFreeNow
+        return free - min(free, 1_000_000_000)
+    }
+
+    /// Really free right now, without what macOS could clear if it had to.
+    nonisolated static var macFreeNow: UInt64 {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity ?? 0
-        return UInt64(max(0, free - 1_000_000_000))
+        return UInt64(max(0, free))
+    }
+
+    /// Compares free space with before the move. macOS gives space back a
+    /// little after files are deleted, so this keeps looking for a while.
+    private func measureFreed(since before: UInt64, expected: UInt64) {
+        Task {
+            for _ in 0..<20 where screen == .done {
+                let now = Self.macFreeNow
+                freed = max(freed, now - min(now, before))
+                let late = expected > 10_000_000 && freed < expected / 2
+                finished.text = late
+                    ? "macOS can take a while to give all the space back. Your Mac has \(macFree) free."
+                    : "Your Mac now has \(macFree) free."
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     /// Asks iCloud for the missing files up front, so many are on their way
@@ -328,6 +368,28 @@ final class StashModel {
                 await MainActor.run {
                     self.end(.drive)
                     self.show(error, title: "Couldn't Put It Back")
+                }
+            }
+        }
+    }
+
+    /// Reads every file on the drive again, to see that they are still right.
+    func recheck() {
+        guard let drive else { return }
+        let reporter = begin()
+        Task.detached {
+            do {
+                let bad = try recheckDrive(drive: drive, progress: reporter)
+                if bad.isEmpty { await Self.showFinish(reporter) }
+                await MainActor.run {
+                    self.damaged = Dictionary(uniqueKeysWithValues: bad.map { ($0.originalPath, $0.files) })
+                    self.message = bad.isEmpty ? "Every file on the drive is still fine." : ""
+                    self.end(.drive)
+                }
+            } catch {
+                await MainActor.run {
+                    self.end(.drive)
+                    self.show(error, title: "Couldn't Check the Drive")
                 }
             }
         }
@@ -421,6 +483,7 @@ extension FfiArchiveEntry: Identifiable {
     public var id: String { originalPath }
     var name: String { (drivePath as NSString).lastPathComponent }
     var originalPlace: String { Places.name(of: (originalPath as NSString).deletingLastPathComponent) }
+    var movedAt: Date { Date(timeIntervalSince1970: TimeInterval(archivedAt)) }
     var isAlsoOnMac: Bool { FileManager.default.fileExists(atPath: originalPath) }
 
     func folder(on drive: FfiDriveInfo) -> String {

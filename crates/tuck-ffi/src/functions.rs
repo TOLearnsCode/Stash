@@ -9,7 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiDuplicates, FfiRebuildable, FfiScan, FfiSortItem};
+use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiDamaged, FfiDriveRecord, FfiDuplicates, FfiPastEntry, FfiPendingOperation, FfiRebuildable, FfiScan};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -100,11 +100,30 @@ pub fn execute_batch(plans: Vec<FfiAddPlan>, progress: Option<Box<dyn FfiProgres
     archive::execute_batch(&plans, progress_ref).map(|_| ()).map_err(Into::into)
 }
 
-/// The folder for each item, in order. None for folders, which are never sorted.
+/// The folder on the drive for each of these, in order.
 #[uniffi::export]
-pub fn sort_items(items: Vec<FfiSortItem>) -> Vec<Option<String>> {
-    let items: Vec<(String, bool)> = items.into_iter().map(|i| (i.name, i.is_directory)).collect();
+pub fn sort_paths(paths: Vec<String>) -> Vec<String> {
+    let items: Vec<_> = paths
+        .iter()
+        .map(|p| {
+            let path = Path::new(p);
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            (name, tuck_core::sort::item_kind(path))
+        })
+        .collect();
     tuck_core::sort::sort_items(&items)
+}
+
+/// Reads everything on the drive again. Returns what is no longer right.
+#[uniffi::export]
+pub fn recheck_drive(drive: FfiDriveInfo, progress: Option<Box<dyn FfiProgress>>) -> Result<Vec<FfiDamaged>, FfiTuckError> {
+    let bridge = progress.map(ProgressBridge::new);
+    let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
+    let damaged = tuck_core::verify::recheck(&drive.into(), progress_ref)?;
+    Ok(damaged
+        .into_iter()
+        .map(|d| FfiDamaged { original_path: d.original_path.to_string_lossy().into_owned(), files: d.files })
+        .collect())
 }
 
 #[uniffi::export]
@@ -157,10 +176,26 @@ pub fn delete_local(path: String) -> Result<(), FfiTuckError> {
     archive::delete_local(Path::new(&path)).map_err(Into::into)
 }
 
+/// Everything the drive remembers.
 #[uniffi::export]
-pub fn load_manifest_entries(drive_root: String) -> Result<Vec<FfiArchiveEntry>, FfiTuckError> {
-    let manifest = Manifest::load(Path::new(&drive_root)).map_err(FfiTuckError::from)?;
-    Ok(manifest.entries.iter().map(|e| FfiArchiveEntry::new(e, Path::new(&drive_root))).collect())
+pub fn load_record(drive_root: String) -> Result<FfiDriveRecord, FfiTuckError> {
+    let root = Path::new(&drive_root);
+    let manifest = Manifest::load(root)?;
+    Ok(FfiDriveRecord {
+        entries: manifest.entries.iter().map(|e| FfiArchiveEntry::new(e, root)).collect(),
+        past: manifest
+            .past
+            .iter()
+            .map(|p| FfiPastEntry {
+                original_path: p.original_path.to_string_lossy().into_owned(),
+                size_bytes: p.size_bytes,
+                archived_at: p.archived_at.timestamp(),
+                ended_at: p.ended_at.timestamp(),
+                put_back: p.put_back,
+            })
+            .collect(),
+        checked_at: manifest.checked_at.map(|t| t.timestamp()),
+    })
 }
 
 #[uniffi::export]

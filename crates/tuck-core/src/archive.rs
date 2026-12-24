@@ -286,7 +286,7 @@ fn copy_and_record(
 /// because it was deleted in Finder. Refuses if the copy is still there.
 pub fn forget_missing(original_path: &Path, drive: &DriveInfo) -> TuckResult<()> {
     let mut manifest = Manifest::load(&drive.root_path)?;
-    let entry = manifest.remove_entry(original_path)?;
+    let entry = manifest.retire_entry(original_path, false)?;
     let path = entry.path_on(&drive.root_path);
     if exists(&path) {
         return Err(TuckError::AlreadyExists(path));

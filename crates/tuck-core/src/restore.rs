@@ -167,7 +167,7 @@ pub fn execute_restore(
 
     // Step 5: Update manifest, then remove the archive copy unless asked not to
     let mut manifest = Manifest::load(&plan.drive_root)?;
-    manifest.remove_entry(&plan.original_path)?;
+    manifest.retire_entry(&plan.original_path, true)?;
     manifest.save(&plan.drive_root)?;
     if !keep_archive {
         if let Some(p) = progress {

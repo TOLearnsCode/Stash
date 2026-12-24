@@ -53,8 +53,8 @@ struct AddView: View {
                     }
                     .font(.system(size: 14, weight: .medium))
                     Picker("Folder", selection: $model.destination) {
+                        Text("Folders by type").tag(Destination.sorted)
                         Text("The same folders as on my Mac").tag(Destination.same)
-                        Text("Sort them into folders for me").tag(Destination.sorted)
                         if !model.driveFolders.isEmpty {
                             Divider()
                             ForEach(model.driveFolders, id: \.self) { Text($0).tag(Destination.folder($0)) }
@@ -169,35 +169,25 @@ private struct SortPreview: View {
     private var groups: [Group] {
         var loose: [String: [String]] = [:]
         var series: [String: [String: Int]] = [:]
-        var folders: [String] = []
         for (item, folder) in zip(model.queue, model.folders()) {
-            guard let folder else {
-                folders.append(item.name)
-                continue
-            }
-            let parts = folder.split(separator: "/", maxSplits: 1).map(String.init)
+            let parts = (folder ?? "").split(separator: "/", maxSplits: 1).map(String.init)
             if parts.count == 2 {
                 series[parts[0], default: [:]][parts[1], default: 0] += 1
-            } else {
-                loose[parts[0], default: []].append(item.name)
+            } else if let kind = parts.first {
+                loose[kind, default: []].append(item.name)
             }
         }
-        var result = Set(loose.keys).union(series.keys).sorted().map { kind -> Group in
+        let order = ["Projects", "Folders", "Images", "Videos", "Audio", "Documents", "Other"]
+        return order.filter { loose[$0] != nil || series[$0] != nil }.map { kind in
             var rows = (series[kind] ?? [:]).sorted { $0.key < $1.key }.map { (name: $0.key, count: $0.value) }
             let rest = loose[kind] ?? []
-            if rest.count == 1 {
-                rows.append((name: rest[0], count: 0))
-            } else if !rest.isEmpty {
+            if rest.count <= 3 {
+                rows += rest.map { (name: $0, count: 0) }
+            } else {
                 rows.append((name: rows.isEmpty ? "All together" : "The rest, no subfolder", count: rest.count))
             }
             return Group(name: kind, rows: rows)
         }
-        if !folders.isEmpty {
-            var rows = folders.prefix(4).map { (name: $0, count: 0) }
-            if folders.count > 4 { rows.append((name: "and \(folders.count - 4) more", count: 0)) }
-            result.append(Group(name: "Kept as they are", rows: rows))
-        }
-        return result
     }
 
     var body: some View {
@@ -209,14 +199,14 @@ private struct SortPreview: View {
                         HStack {
                             Text(row.name).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            if row.count > 0 { Text("\(row.count) files").foregroundStyle(Color.quiet) }
+                            if row.count > 0 { Text("\(row.count) \(group.name == "Projects" || group.name == "Folders" ? "folders" : "files")").foregroundStyle(Color.quiet) }
                         }
                         .font(.system(size: 13))
                         .padding(.leading, 16)
                     }
                 }
             }
-            Text("Five or more files with the same name get their own folder. Fewer than that stay together. Your folders and code projects are never split up.")
+            Text("Five or more files whose names start the same get their own folder. Your folders and code projects are never split up.")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.quiet)
                 .fixedSize(horizontal: false, vertical: true)

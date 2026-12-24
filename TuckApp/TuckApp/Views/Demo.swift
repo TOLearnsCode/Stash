@@ -5,6 +5,8 @@ import SwiftUI
 /// With STASH_TRY=<folder> and STASH_DRIVE=<name> it first moves the files in
 /// that folder to that drive and back for real, and fails if anything differs.
 enum Demo {
+    /// The history has to be asked for before its screen appears.
+    @MainActor static var showHistory = false
     static var folder: String? { ProcessInfo.processInfo.environment["STASH_SHOTS"] }
 
     @MainActor static func run(_ model: StashModel) async {
@@ -20,19 +22,20 @@ enum Demo {
         }
         func entry(_ original: String, _ place: String, _ gigabytes: Double, files: UInt64 = 1, missing: Bool = false) -> FfiArchiveEntry {
             FfiArchiveEntry(originalPath: "\(home)/\(original)", drivePath: "/Volumes/My SSD/\(place)", missing: missing, isDirectory: files > 1,
-                            archivedAt: 0, sizeBytes: UInt64(gigabytes * 1e9), fileCount: files, leftOut: [])
+                            archivedAt: 1_798_110_000, sizeBytes: UInt64(gigabytes * 1e9), fileCount: files, leftOut: [])
         }
         let few = [item("Downloads/Holiday video.mov", 11), item("Documents/Year 1 notes", 4.2, folder: true, cloud: true)]
         let images = (1...6).map { item("Desktop/Login page \($0).png", 0.01) } + (1...3).map { item("Desktop/Poster \($0).png", 0.01) }
+        let songs = ["Essence.mp3", "Joro.wav", "Ojuelegba.m4a", "Come Closer.mp3", "Smile.flac"].map { item("Music/Wizkid - \($0)", 0.01) }
         var project = item("Documents/Web project", 0.45, folder: true, cloud: true)
         project.toDownload = 380_000_000
         project.rebuildable = [FfiRebuildable(relativePath: "node_modules", name: "node_modules", files: 18_204, sizeBytes: 320_000_000, toDownload: 310_000_000, how: "run npm install")]
         let entries = [
-            entry("Documents/Year 1 notes", "Users/me/Documents/Year 1 notes", 4.2, files: 312),
-            entry("Documents/Coursework", "Uni/Coursework", 3.8, files: 96), entry("Desktop/old.txt", "Uni/old.txt", 0.1, missing: true),
-            entry("Movies/Drone clips", "Videos/Drone clips", 7.5, files: 41),
+            entry("Documents/Year 1 notes", "Folders/Year 1 notes", 4.2, files: 312),
+            entry("Documents/Coursework site", "Projects/Coursework site", 3.8, files: 96), entry("Desktop/old.txt", "Documents/old.txt", 0.1, missing: true),
+            entry("Movies/Holiday.mov", "Videos/Holiday.mov", 7.5),
         ]
-        func set(_ screen: StashModel.Screen, _ queue: [QueueItem] = [], _ destination: Destination = .same, keep: Bool = true) {
+        func set(_ screen: StashModel.Screen, _ queue: [QueueItem] = [], _ destination: Destination = .sorted, keep: Bool = true) {
             model.screen = screen
             model.queue = queue
             model.destination = destination
@@ -41,6 +44,10 @@ enum Demo {
             model.drive = drive
             model.driveFolders = ["Uni", "Videos"]
             model.entries = entries
+            model.past = [FfiPastEntry(originalPath: "\(home)/Movies/Drone clips", sizeBytes: 5_100_000_000, archivedAt: 1_797_840_000, endedAt: 1_798_021_000, putBack: true)]
+            model.checkedAt = Date(timeIntervalSince1970: 1_798_120_000)
+            model.freed = 0
+            showHistory = false
             model.pending = nil
             model.problem = nil
         }
@@ -54,7 +61,7 @@ enum Demo {
             ("queue", {
                 model.isDropping = false
                 set(.add, few) }),
-            ("sort", { set(.add, few + images, .sorted) }),
+            ("sort", { set(.add, few + images + songs, .sorted) }),
             ("check", { set(.check, few, keep: false) }),
             ("project", {
                 set(.check, [project], keep: false)
@@ -72,8 +79,14 @@ enum Demo {
             ("done", {
                 model.finished = ("Moved", "Your Mac now has 24.2 GB free.", "15.2 GB in 48.1 seconds, 316 MB a second")
                 set(.done)
+                model.freed = 15_200_000_000
             }),
             ("drive", { set(.drive) }),
+            ("away", { set(.add) }),
+            ("history", {
+                set(.drive)
+                showHistory = true
+            }),
             ("cleanstart", { set(.clean) }),
             ("clean", {
                 func found(_ path: String, _ gigabytes: Double, _ note: String = "", days: UInt64 = 0, bin: Bool = true) -> FfiFound {
@@ -153,11 +166,27 @@ enum Demo {
         let places = Set(model.entries.map { $0.folder(on: model.drive!) })
         check(places == ["Images / Login page", "Other"], "sorted into \(places.sorted())")
 
+        for _ in 0..<150 where model.freed < 300_000_000 { try? await Task.sleep(for: .milliseconds(100)) }
+        check(model.freed > 300_000_000, "it measured \(formatBytes(model.freed)) freed")
+        model.recheck()
+        await wait(for: .drive)
+        check(model.checkedAt != nil && model.damaged.isEmpty && model.problem == nil, "the recheck finds nothing wrong")
+        let victim = URL(fileURLWithPath: model.entries.first { $0.name.hasSuffix("png") }!.drivePath)
+        let good = try? Data(contentsOf: victim)
+        try? Data(count: good?.count ?? 0).write(to: victim)
+        model.recheck()
+        await wait(for: .moving)
+        await wait(for: .drive)
+        check(model.damaged.count == 1 && model.checkedAt == nil, "the recheck finds a damaged file")
+        try? good?.write(to: victim)
+        model.damaged = [:]
+        model.screen = .done
+
         for entry in model.entries {
             model.putBack(entry)
             await wait(for: .drive)
         }
-        check(model.entries.isEmpty && contents() == before, "everything came back the same")
+        check(model.entries.isEmpty && model.past.count == before.count && contents() == before, "everything came back the same")
         model.message = ""
 
         let folder = files.deletingLastPathComponent().appendingPathComponent("stash-scan")

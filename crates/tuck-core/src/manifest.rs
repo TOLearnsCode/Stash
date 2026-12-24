@@ -59,10 +59,29 @@ impl ArchiveEntry {
     }
 }
 
+/// Something that used to be on the drive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PastEntry {
+    pub original_path: PathBuf,
+    pub size_bytes: u64,
+    pub archived_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    /// True if it went back to the Mac, false if its copy was found deleted.
+    pub put_back: bool,
+}
+
+/// Old enough entries are forgotten, so the file stays small.
+const MAX_PAST: usize = 500;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: u32,
     pub entries: Vec<ArchiveEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<PastEntry>,
+    /// When every file on the drive was last read and found to be fine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<DateTime<Utc>>,
 }
 
 impl Manifest {
@@ -70,6 +89,8 @@ impl Manifest {
         Manifest {
             version: 1,
             entries: Vec::new(),
+            past: Vec::new(),
+            checked_at: None,
         }
     }
 
@@ -114,6 +135,21 @@ impl Manifest {
         }
         self.entries.push(entry);
         Ok(())
+    }
+
+    /// Remove an entry and keep a line about it for the history.
+    pub fn retire_entry(&mut self, original_path: &Path, put_back: bool) -> TuckResult<ArchiveEntry> {
+        let entry = self.remove_entry(original_path)?;
+        self.past.push(PastEntry {
+            original_path: entry.original_path.clone(),
+            size_bytes: entry.size_bytes,
+            archived_at: entry.archived_at,
+            ended_at: Utc::now(),
+            put_back,
+        });
+        let extra = self.past.len().saturating_sub(MAX_PAST);
+        self.past.drain(..extra);
+        Ok(entry)
     }
 
     /// Remove an entry by original path. Returns the removed entry or NotArchived error.

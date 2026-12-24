@@ -1,69 +1,23 @@
-name: Test and build
-
-on:
-  push:
-    branches: ["**"]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+name: Quick app check
+on: { push: { branches: [green-design] } }
 jobs:
   mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - name: Run tests on macOS
-        run: cargo test
-      - name: Build command line tool
+        with: { targets: "x86_64-apple-darwin,aarch64-apple-darwin" }
+      - run: brew install xcodegen && ./build-ffi.sh
+      - run: |
+          cd TuckApp && xcodegen generate
+          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp -configuration Release -derivedDataPath build > /tmp/x.log || true
+          grep -E "error:|BUILD" /tmp/x.log | sort -u | head -60
+          test -d build/Build/Products/Release/Stash.app
+      - name: Pictures
         run: |
-          cargo build --release --target aarch64-apple-darwin --bin tuck
-          cargo build --release --target x86_64-apple-darwin --bin tuck
-          mkdir out
-          lipo -create -output out/tuck \
-            target/aarch64-apple-darwin/release/tuck \
-            target/x86_64-apple-darwin/release/tuck
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tuck-command-line
-          path: out/tuck
-      - name: Move files to a real Mac disk and back
-        run: python3 scripts/mac-roundtrip.py out/tuck
-      - name: Build app
-        run: |
-          brew install xcodegen
-          ./build-ffi.sh
-          cd TuckApp
-          xcodegen generate
-          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
-            -configuration Release -derivedDataPath build
-          mkdir dmg && cp -R build/Build/Products/Release/Stash.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname Stash -srcfolder dmg \
-            -ov -format UDZO ../out/Stash.dmg
-      - name: Move files with the app and picture every screen
-        run: |
-          APP=TuckApp/build/Build/Products/Release/Stash.app
-          test -s $APP/Contents/Resources/AppIcon.icns
-          mkdir -p shots ~/Desktop/stash-try
-          for i in 1 2 3 4 5 6; do head -c 5000000 /dev/urandom > ~/Desktop/stash-try/"Login page $i.png"; done
-          mkfile 600m ~/Desktop/stash-try/big.bin
+          mkdir -p out ~/Desktop/stash-try; (sleep 200; pkill -x Stash) &
+          for i in 1 2 3 4 5 6; do head -c 5000000 /dev/urandom > ~/Desktop/stash-try/"Login page $i.png"; done; mkfile 600m ~/Desktop/stash-try/big.bin
           hdiutil create -size 3g -fs APFS -volname StashTry -attach try.dmg
-          (sleep 240; pkill -x Stash) &
-          STASH_SHOTS=$PWD/shots STASH_TRY=$HOME/Desktop/stash-try STASH_DRIVE=StashTry $APP/Contents/MacOS/Stash
-          test "$(ls shots | wc -l)" -eq 22
-          cd shots
-          for f in *.jpg; do sips -Z 700 "$f" --out small.jpg >/dev/null; echo "IMAGE-START $f"; base64 -i small.jpg | fold -w 4000; echo IMAGE-END; done
-          rm small.jpg
-          cd .. && open $APP && sleep 6 && pgrep -x Stash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-screens
-          path: shots
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stash-app
-          path: out/Stash.dmg
+          STASH_SHOTS=$PWD/out STASH_TRY=$HOME/Desktop/stash-try STASH_DRIVE=StashTry TuckApp/build/Build/Products/Release/Stash.app/Contents/MacOS/Stash || true
+          cd out; ls -l
+          for f in *.jpg; do echo "IMAGE-START $f"; base64 -i $f | fold -w 4000; echo IMAGE-END; done

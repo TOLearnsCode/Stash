@@ -138,12 +138,30 @@ impl From<tuck_core::pending::PendingOperation> for FfiPendingOperation {
     }
 }
 
-// --- Sorting ---
+// --- History and rechecking ---
+
+/// Something that used to be on the drive.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPastEntry {
+    pub original_path: String,
+    pub size_bytes: u64,
+    pub archived_at: i64,
+    pub ended_at: i64,
+    pub put_back: bool,
+}
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiSortItem {
-    pub name: String,
-    pub is_directory: bool,
+pub struct FfiDriveRecord {
+    pub entries: Vec<FfiArchiveEntry>,
+    pub past: Vec<FfiPastEntry>,
+    /// When everything was last read back and found to be fine.
+    pub checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDamaged {
+    pub original_path: String,
+    pub files: Vec<String>,
 }
 
 // --- Rebuildable folders ---

@@ -354,3 +354,31 @@ fn rebuildable_folders_are_left_out_only_when_asked() {
     assert!(t.src.join("notes/node_modules/index.js").exists());
     assert!(!t.src.join("node_modules").exists());
 }
+
+#[test]
+fn rechecking_finds_bad_files_and_the_history_remembers() {
+    use tuck_core::verify::recheck;
+    let t = setup();
+    let plan = plan_add_to(&t.src, &t.drive, false, Some("Folders")).unwrap();
+    execute_add(&plan, None).unwrap();
+    assert!(recheck(&t.drive, None).unwrap().is_empty());
+    assert!(Manifest::load(&t.drive.root_path).unwrap().checked_at.is_some());
+
+    // One file changes on the drive without its size changing, one goes.
+    let good = fs::read(plan.archive_path.join("sub/f1")).unwrap();
+    fs::write(plan.archive_path.join("sub/f1"), "FILE 1").unwrap();
+    fs::rename(plan.archive_path.join("sub/f2"), plan.archive_path.join("sub/gone")).unwrap();
+    let bad = recheck(&t.drive, None).unwrap();
+    assert_eq!(bad.len(), 1);
+    assert_eq!(bad[0].files, ["sub/f1", "sub/f2"]);
+    assert!(Manifest::load(&t.drive.root_path).unwrap().checked_at.is_none());
+
+    fs::write(plan.archive_path.join("sub/f1"), good).unwrap();
+    fs::rename(plan.archive_path.join("sub/gone"), plan.archive_path.join("sub/f2")).unwrap();
+    delete_local(&t.src).unwrap();
+    execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).unwrap();
+    let m = Manifest::load(&t.drive.root_path).unwrap();
+    assert!(m.entries.is_empty());
+    assert_eq!(m.past.len(), 1);
+    assert!(m.past[0].put_back && m.past[0].original_path == t.src);
+}

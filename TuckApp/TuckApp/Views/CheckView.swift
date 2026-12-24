@@ -114,7 +114,7 @@ struct CheckView: View {
     private var to: String {
         switch model.destination {
         case .same: return "Same folders"
-        case .sorted: return "Sorted into folders"
+        case .sorted: return "Folders by type"
         case .folder(let name): return name
         case .new: return model.newFolderName
         }
@@ -140,8 +140,19 @@ struct DoneView: View {
                 .frame(width: 76, height: 76)
                 .background(Color.pine, in: Circle())
                 .accessibilityHidden(true)
+            if model.freed >= 1_000_000 {
+                VStack(spacing: 0) {
+                    Text(formatBytes(model.freed))
+                        .font(.system(size: 54, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("freed on your Mac").font(.system(size: 17, weight: .medium))
+                }
+                .accessibilityElement(children: .combine)
+                .animation(.easeOut(duration: 0.3), value: model.freed)
+            }
             VStack(spacing: 6) {
-                Text(model.finished.title).font(.system(size: 28, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if model.freed < 1_000_000 { Text(model.finished.title).font(.system(size: 28, weight: .semibold)).accessibilityAddTraits(.isHeader) }
                 Text(model.finished.text).font(.system(size: 15)).foregroundStyle(Color.quiet)
                 Text(model.finished.speed).font(.system(size: 13)).foregroundStyle(Color.quiet).monospacedDigit()
             }
