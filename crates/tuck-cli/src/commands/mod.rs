@@ -11,27 +11,31 @@ use colored::Colorize;
 use dialoguer::{Confirm, Select};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use tuck_core::config::Config;
 use tuck_core::drive::{self, DriveInfo};
 use tuck_core::error::TuckError;
 use tuck_core::pending::{PendingKind, PendingOperation};
-use tuck_core::progress::Progress;
+use tuck_core::progress::{describe_time_left, Progress, TimeLeft};
 
 /// Progress bar wrapper that implements tuck_core::progress::Progress.
 pub struct CliProgress {
     bar: RefCell<ProgressBar>,
+    left: RefCell<TimeLeft>,
 }
 
 impl CliProgress {
     pub fn new() -> Self {
         Self {
             bar: RefCell::new(ProgressBar::hidden()),
+            left: RefCell::default(),
         }
     }
 }
 
 impl Progress for CliProgress {
     fn start_phase(&self, phase: &str, total_bytes: u64) {
+        self.left.borrow_mut().start_phase(phase, total_bytes, Instant::now());
         // Replace the hidden/finished bar with a new visible one
         if total_bytes == 0 {
             let bar = ProgressBar::new_spinner();
@@ -47,7 +51,7 @@ impl Progress for CliProgress {
             let bar = ProgressBar::new(total_bytes);
             bar.set_style(
                 ProgressStyle::default_bar()
-                    .template("  {msg} [{wide_bar:.cyan/dim}] {bytes}/{total_bytes} ({eta})")
+                    .template("  {msg} [{wide_bar:.cyan/dim}] {bytes}/{total_bytes} {prefix}")
                     .unwrap()
                     .progress_chars("=> "),
             );
@@ -58,11 +62,20 @@ impl Progress for CliProgress {
 
     fn advance(&self, bytes: u64) {
         self.bar.borrow().inc(bytes);
+        if let Some(seconds) = self.left.borrow_mut().advance(bytes, Instant::now()) {
+            self.bar.borrow().set_prefix(describe_time_left(seconds));
+        }
     }
 
     fn finish_phase(&self) {
         self.bar.borrow().finish_and_clear();
     }
+}
+
+/// "Took 12.3 seconds (165 MB per second, including the check)."
+pub fn print_speed(bytes: u64, took: Duration) {
+    let seconds = took.as_secs_f64().max(0.001);
+    println!("  Took {:.1} seconds ({:.0} MB per second, including the check).", seconds, bytes as f64 / 1e6 / seconds);
 }
 
 /// Resolve a drive, prompting the user to select one interactively if not specified.

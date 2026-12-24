@@ -202,9 +202,15 @@ pub fn execute_restore(
         if let Some(p) = progress {
             p.start_phase("Removing archive copy", 0);
         }
-        copy::remove_path(&plan.archive_path)?;
+        let removed = copy::remove_path(&plan.archive_path);
         if let Some(p) = progress {
             p.finish_phase();
+        }
+        if let Err(e) = removed {
+            PendingOperation::clear(&plan.drive_root)?;
+            return Err(TuckError::Other(format!(
+                "Your files are back and checked, but the copy on the drive couldn't be fully removed. You can delete it yourself. ({e})"
+            )));
         }
     }
 

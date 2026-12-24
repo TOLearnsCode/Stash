@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="legendword/tuck"
+REPO="TOLearnsCode/Stash"
 INSTALL_DIR="/usr/local/bin"
 BINARY_NAME="tuck"
 ASSET_NAME="tuck-macos-universal"

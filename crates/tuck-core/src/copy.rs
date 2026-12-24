@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use walkdir::WalkDir;
@@ -8,6 +9,17 @@ use crate::error::{IoContext, TuckError, TuckResult};
 /// Remove a file or directory recursively.
 pub fn remove_path(path: &Path) -> TuckResult<()> {
     if path.is_dir() {
+        // On exFAT, macOS keeps a hidden "._" file beside each file and removes
+        // it along with that file. That changes the folder while it is being
+        // read, so some entries are missed and need another pass.
+        for _ in 0..100 {
+            match fs::remove_dir_all(path) {
+                Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound && !path.exists() => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                result => return result.io_context(path),
+            }
+        }
         fs::remove_dir_all(path).io_context(path)
     } else {
         fs::remove_file(path).io_context(path)

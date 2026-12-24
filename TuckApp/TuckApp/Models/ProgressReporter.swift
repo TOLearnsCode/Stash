@@ -5,6 +5,7 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
     private var _phase: String = ""
     private var _totalBytes: UInt64 = 0
     private var _completedBytes: UInt64 = 0
+    private var _timeLeft: String = ""
 
     var phase: String {
         lock.lock()
@@ -24,6 +25,12 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
         return _completedBytes
     }
 
+    var timeLeftText: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return _timeLeft
+    }
+
     var fractionCompleted: Double {
         let total = totalBytes
         guard total > 0 else { return 0 }
@@ -41,6 +48,12 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
     func advance(bytes: UInt64) {
         lock.lock()
         _completedBytes += bytes
+        lock.unlock()
+    }
+
+    func timeLeft(text: String) {
+        lock.lock()
+        _timeLeft = text
         lock.unlock()
     }
 

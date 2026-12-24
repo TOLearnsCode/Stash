@@ -29,6 +29,7 @@ struct ContentView: View {
                 )
             }
         }
+        .navigationSubtitle(tuckService.lastResult)
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 if tuckService.drives.count > 1 {

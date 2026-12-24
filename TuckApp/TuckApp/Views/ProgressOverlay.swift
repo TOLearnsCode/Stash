@@ -6,6 +6,7 @@ struct ProgressOverlay: View {
     @State private var displayFraction = 0.0
     @State private var displayCompleted: UInt64 = 0
     @State private var displayTotal: UInt64 = 0
+    @State private var displayTimeLeft = ""
 
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
@@ -28,6 +29,9 @@ struct ProgressOverlay: View {
                     Text("\(formatBytes(displayCompleted)) / \(formatBytes(displayTotal))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Text(displayTimeLeft.isEmpty ? "Working out how long this will take" : displayTimeLeft)
+                        .font(.callout)
+                        .monospacedDigit()
                 }
             }
             .padding(32)
@@ -38,6 +42,7 @@ struct ProgressOverlay: View {
             displayFraction = progress.fractionCompleted
             displayCompleted = progress.completedBytes
             displayTotal = progress.totalBytes
+            displayTimeLeft = progress.timeLeftText
         }
     }
 }

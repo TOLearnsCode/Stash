@@ -44,7 +44,7 @@ pub fn execute_add(
     progress: Option<Box<dyn FfiProgress>>,
 ) -> Result<Vec<FfiFileChecksum>, FfiTuckError> {
     let core_plan: tuck_core::archive::AddPlan = plan.into();
-    let bridge = progress.map(|p| ProgressBridge { inner: p });
+    let bridge = progress.map(ProgressBridge::new);
     let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
     archive::execute_add(&core_plan, progress_ref)
         .map(|v| v.into_iter().map(Into::into).collect())
@@ -78,7 +78,7 @@ pub fn execute_restore(
         entry,
         local_exists: plan.local_exists,
     };
-    let bridge = progress.map(|p| ProgressBridge { inner: p });
+    let bridge = progress.map(ProgressBridge::new);
     let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
     restore::execute_restore(&core_plan, keep_archive, progress_ref).map_err(Into::into)
 }

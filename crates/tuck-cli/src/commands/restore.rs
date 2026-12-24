@@ -72,7 +72,9 @@ pub fn run(
     }
 
     let progress = CliProgress::new();
+    let started = std::time::Instant::now();
     restore::execute_restore(&plan, keep_archive, Some(&progress))?;
+    super::print_speed(plan.entry.size_bytes, started.elapsed());
 
     println!("{}", "Restored successfully.".green().bold());
     Ok(())

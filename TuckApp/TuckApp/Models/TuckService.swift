@@ -10,6 +10,8 @@ class TuckService {
     var error: AppError?
     var currentProgress: ProgressReporter?
     var pendingOperation: FfiPendingOperation?
+    /// How the last move or restore went, shown under the window title.
+    var lastResult = ""
 
     struct AppError: Identifiable {
         let id = UUID()
@@ -95,11 +97,14 @@ class TuckService {
         }
 
         do {
+            let started = Date()
             let _ = try executeAdd(plan: plan, progress: progress)
+            let result = describeSpeed(bytes: plan.sizeBytes, since: started)
             if !keepOriginal {
                 try deleteLocal(path: plan.originalPath)
             }
             await MainActor.run {
+                self.lastResult = result
                 self.currentProgress = nil
                 self.isLoading = false
                 self.loadEntries()
@@ -135,8 +140,11 @@ class TuckService {
         }
 
         do {
+            let started = Date()
             try executeRestore(plan: plan, keepArchive: keepArchive, progress: progress)
+            let result = describeSpeed(bytes: entry.sizeBytes, since: started)
             await MainActor.run {
+                self.lastResult = result
                 self.currentProgress = nil
                 self.isLoading = false
                 self.loadEntries()
@@ -148,6 +156,12 @@ class TuckService {
                 self.error = AppError(title: "Restore Failed", message: describeError(error))
             }
         }
+    }
+
+    private func describeSpeed(bytes: UInt64, since started: Date) -> String {
+        let seconds = max(Date().timeIntervalSince(started), 0.001)
+        let speed = Double(bytes) / 1_000_000 / seconds
+        return String(format: "%@ in %.1f seconds (%.0f MB per second)", formatBytes(bytes), seconds, speed)
     }
 
     private func describeError(_ error: Error) -> String {

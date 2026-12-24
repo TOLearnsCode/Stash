@@ -70,12 +70,15 @@ pub fn run(
     }
 
     let progress = CliProgress::new();
+    let started = std::time::Instant::now();
     let checksums = archive::execute_add(&plan, Some(&progress))?;
+    let took = started.elapsed();
 
     println!(
         "  {} file(s) archived, all checksums verified.",
         checksums.len().to_string().bold()
     );
+    super::print_speed(plan.size_bytes, took);
 
     if !keep_local {
         archive::delete_local(&plan.original_path)?;
