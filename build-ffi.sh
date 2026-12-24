@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# The oldest macOS the app supports; without this the C parts target the build machine.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
