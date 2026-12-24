@@ -83,6 +83,8 @@ class TuckService {
         let plan: FfiAddPlan
         do {
             plan = try planAdd(path: path, drive: drive, force: false)
+        } catch FfiTuckError.AlreadyExists {
+            return await finishEarlierCopy(of: path, on: drive, keepOriginal: keepOriginal)
         } catch {
             await MainActor.run {
                 self.error = AppError(title: "Add Error", message: describeError(error))
@@ -118,6 +120,45 @@ class TuckService {
             }
             return false
         }
+    }
+
+    /// The item was copied before with its original kept. If both copies are
+    /// still identical, only the delete is left to do.
+    private func finishEarlierCopy(of path: String, on drive: FfiDriveInfo, keepOriginal: Bool) async -> Bool {
+        let name = (path as NSString).lastPathComponent
+        let progress = ProgressReporter()
+        await MainActor.run {
+            self.currentProgress = progress
+            self.isLoading = true
+        }
+        var problem: AppError?
+        do {
+            if try matchesArchive(path: path, drive: drive, progress: progress) {
+                if !keepOriginal {
+                    try deleteLocal(path: path)
+                }
+            } else {
+                problem = AppError(
+                    title: "Already on Your Drive",
+                    message: "A different version of \(name) is already on the drive. Nothing was changed. Rename yours to keep both."
+                )
+            }
+        } catch {
+            problem = AppError(title: "Add Failed", message: describeError(error))
+        }
+        let failure = problem
+        await MainActor.run {
+            self.currentProgress = nil
+            self.isLoading = false
+            self.error = failure
+            if failure == nil {
+                self.lastResult = keepOriginal
+                    ? "\(name) was already on the drive, and it matches"
+                    : "\(name) was already on the drive. It matched, so the original was deleted"
+            }
+            self.loadEntries()
+        }
+        return failure == nil
     }
 
     func restoreEntry(_ entry: FfiArchiveEntry, keepArchive: Bool) async {
@@ -165,9 +206,33 @@ class TuckService {
     }
 
     private func describeError(_ error: Error) -> String {
-        if let ffiError = error as? FfiTuckError {
-            return ffiError.localizedDescription
+        guard let error = error as? FfiTuckError else { return error.localizedDescription }
+        func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+        switch error {
+        case let .Io(message, path):
+            return "Couldn't read or write \(name(path)). \(message)"
+        case let .DriveNotConnected(name):
+            return "\(name) isn't connected."
+        case .NoDriveSpecified, .NoDriveFound:
+            return "No external drive was found. Plug one in and press refresh."
+        case .MultipleDrivesFound:
+            return "More than one drive is connected. Choose one at the top."
+        case let .PathNotFound(path):
+            return "\(name(path)) couldn't be found."
+        case let .NotArchived(path):
+            return "\(name(path)) isn't on this drive."
+        case let .AlreadyExists(path):
+            return "\(name(path)) already exists."
+        case let .InsufficientSpace(_, needed, available):
+            return "Not enough space. It needs \(needed) and there is \(available) free."
+        case let .ChecksumMismatch(path, _, _):
+            return "\(name(path)) didn't match after copying, so nothing was deleted. Check the drive and cable, then try again."
+        case let .Manifest(message):
+            return "Stash's record on the drive couldn't be read. \(message)"
+        case .Cancelled:
+            return "Cancelled."
+        case let .Other(message):
+            return message
         }
-        return error.localizedDescription
     }
 }

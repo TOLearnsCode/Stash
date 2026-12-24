@@ -160,6 +160,59 @@ pub fn execute_add(
     Ok(checksums)
 }
 
+/// Check whether a path that is already on the drive is still identical to its
+/// copy there, reading both in full. True means the original can be deleted
+/// without losing anything, for example after an earlier "keep originals" copy.
+pub fn matches_archive(
+    path: &Path,
+    drive: &DriveInfo,
+    progress: Option<&dyn Progress>,
+) -> TuckResult<bool> {
+    let original = path
+        .canonicalize()
+        .map_err(|_| TuckError::PathNotFound(path.to_path_buf()))?;
+    let entry = Manifest::load(&drive.root_path)?
+        .find_entry(&original)
+        .ok_or_else(|| TuckError::NotArchived(original.clone()))?
+        .clone();
+
+    // Same files, sizes and links as when it was copied? Old manifests left
+    // some files out; those count as different, which only means "don't delete".
+    let inv = transfer::inventory(&original)?;
+    let mut now: Vec<(&str, u64)> = inv.files.iter().map(|f| (f.rel.as_str(), f.size)).collect();
+    let mut then: Vec<(&str, u64)> =
+        entry.checksums.iter().map(|c| (c.relative_path.as_str(), c.size_bytes)).collect();
+    now.sort_unstable();
+    then.sort_unstable();
+    if now != then || inv.symlinks != entry.symlinks {
+        return Ok(false);
+    }
+
+    let archive_path = archive_path_on_drive(&drive.root_path, &original);
+    for (phase, root, names) in [
+        ("Checking the original", &original, Names::Mac),
+        ("Checking the copy", &archive_path, Names::Drive),
+    ] {
+        if let Some(p) = progress {
+            p.start_phase(phase, entry.size_bytes);
+        }
+        let result = transfer::verify_files(root, &entry.checksums, names, progress);
+        if let Some(p) = progress {
+            p.finish_phase();
+        }
+        match result {
+            Ok(()) => {}
+            Err(TuckError::ChecksumMismatch { .. }) => return Ok(false),
+            Err(TuckError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // Nothing may have changed while it was being checked.
+    Ok(transfer::inventory(&original)? == inv)
+}
+
 /// Delete the local copy of an archived path.
 pub fn delete_local(original_path: &Path) -> TuckResult<()> {
     copy::remove_path(original_path)

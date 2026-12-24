@@ -51,6 +51,19 @@ pub fn execute_add(
         .map_err(Into::into)
 }
 
+/// True if the path is already on the drive and both copies are identical.
+#[uniffi::export]
+pub fn matches_archive(
+    path: String,
+    drive: FfiDriveInfo,
+    progress: Option<Box<dyn FfiProgress>>,
+) -> Result<bool, FfiTuckError> {
+    let drive_info: tuck_core::drive::DriveInfo = drive.into();
+    let bridge = progress.map(ProgressBridge::new);
+    let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
+    archive::matches_archive(Path::new(&path), &drive_info, progress_ref).map_err(Into::into)
+}
+
 #[uniffi::export]
 pub fn delete_local(path: String) -> Result<(), FfiTuckError> {
     archive::delete_local(Path::new(&path)).map_err(Into::into)

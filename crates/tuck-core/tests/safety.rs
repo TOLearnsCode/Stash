@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use tuck_core::archive::{delete_local, execute_add, plan_add};
+use tuck_core::archive::{delete_local, execute_add, matches_archive, plan_add};
 use tuck_core::drive::DriveInfo;
 use tuck_core::manifest::Manifest;
 use tuck_core::pending::PendingOperation;
@@ -100,6 +100,33 @@ fn restore_over_existing_keeps_the_old_one_and_carries_added_files() {
     let aside = fs::read_dir(t.src.parent().unwrap()).unwrap().flatten()
         .find(|e| e.file_name().to_string_lossy().contains("before-restore")).unwrap();
     assert_eq!(fs::read_to_string(aside.path().join("new-local.txt")).unwrap(), "mine");
+}
+
+#[test]
+fn an_earlier_copy_only_counts_if_it_is_identical() {
+    let t = setup();
+    let plan = plan_add(&t.src, &t.drive, false).unwrap();
+    assert!(matches_archive(&t.src, &t.drive, None).is_err(), "not on the drive yet");
+    execute_add(&plan, None).unwrap();
+    assert!(matches_archive(&t.src, &t.drive, None).unwrap());
+
+    // Same size, different contents, on either side.
+    fs::write(t.src.join("a.txt"), "bbb").unwrap();
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
+    fs::write(t.src.join("a.txt"), "aaa").unwrap();
+    assert!(matches_archive(&t.src, &t.drive, None).unwrap());
+    fs::write(plan.archive_path.join("a.txt"), "bbb").unwrap();
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
+    fs::remove_file(plan.archive_path.join("a.txt")).unwrap();
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
+    fs::write(plan.archive_path.join("a.txt"), "aaa").unwrap();
+
+    // A new file or link that never made it to the drive.
+    fs::write(t.src.join("new"), "").unwrap();
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
+    fs::remove_file(t.src.join("new")).unwrap();
+    symlink("a.txt", t.src.join("new link")).unwrap();
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
 }
 
 #[test]

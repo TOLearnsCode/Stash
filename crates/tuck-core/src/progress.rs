@@ -29,7 +29,7 @@ pub struct TimeLeft {
 impl TimeLeft {
     pub fn start_phase(&mut self, phase: &str, total_bytes: u64, now: Instant) {
         // Copying and restoring are both followed by a check of the same files.
-        let checked_after = matches!(phase, "Copying to drive" | "Restoring files");
+        let checked_after = matches!(phase, "Copying to drive" | "Restoring files" | "Checking the original");
         *self = TimeLeft {
             total: total_bytes,
             later: if checked_after { total_bytes } else { 0 },

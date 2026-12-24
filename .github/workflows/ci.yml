@@ -40,7 +40,8 @@ jobs:
           xcodegen generate
           xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
             -configuration Release -derivedDataPath build
-          hdiutil create -volname Tuck -srcfolder build/Build/Products/Release/Tuck.app \
+          mkdir dmg && cp -R build/Build/Products/Release/Tuck.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Tuck -srcfolder dmg \
             -ov -format UDZO ../out/Tuck.dmg
       - name: Check the app opens
         run: |
