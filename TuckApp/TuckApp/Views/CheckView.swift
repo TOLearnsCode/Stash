@@ -20,7 +20,7 @@ struct CheckView: View {
                 if !model.rebuildable.isEmpty { leaveOut }
                 VStack(spacing: 8) {
                     if model.toDownload > 0 {
-                        note("\(formatBytes(model.toDownload)) is only in iCloud and has to download first. That can be slow.", "icloud.and.arrow.down")
+                        note("\(formatBytes(model.toDownload)) is only in iCloud and has to download first. \(speed)", "icloud.and.arrow.down")
                     }
                     if let warning { note(warning, "icloud") }
                 }
@@ -37,6 +37,11 @@ struct CheckView: View {
                     .disabled(model.drive == nil || model.queue.isEmpty)
             }
         }
+    }
+
+    private var speed: String {
+        let missing = model.spaceMissing
+        return missing == 0 ? "That can be slow." : "Your Mac is nearly full, so it will be slower. Free up \(formatBytes(missing)) to speed it up."
     }
 
     private func note(_ text: String, _ symbol: String) -> some View {

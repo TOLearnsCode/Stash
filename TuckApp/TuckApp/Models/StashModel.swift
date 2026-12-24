@@ -180,6 +180,8 @@ final class StashModel {
     var sizeToCopy: UInt64 { totalSize - min(totalSize, leftOut.reduce(0) { $0 + $1.sizeBytes }) }
     private var onlyInICloud: UInt64 { queue.reduce(0) { $0 + $1.toDownload } }
     var toDownload: UInt64 { onlyInICloud - min(onlyInICloud, leftOut.reduce(0) { $0 + $1.toDownload }) }
+    /// How much more free space would let every download start at once.
+    var spaceMissing: UInt64 { toDownload - min(toDownload, Self.roomForDownloads) }
     /// Files that are only in iCloud take no space on the Mac.
     var spaceToFree: UInt64 { totalSize - min(totalSize, onlyInICloud) }
 
@@ -268,20 +270,34 @@ final class StashModel {
         return false
     }
 
-    /// Asks iCloud for every missing file up front, so many are on their way
+    /// How much can be downloaded ahead while leaving the Mac 1 GB to work with.
+    nonisolated static var roomForDownloads: UInt64 {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity ?? 0
+        return UInt64(max(0, free - 1_000_000_000))
+    }
+
+    /// Asks iCloud for the missing files up front, so many are on their way
     /// while others are being copied. macOS ignores this for a whole folder,
     /// so it has to be file by file.
     nonisolated private static func askForDownloads(_ plans: [FfiAddPlan], _ reporter: ProgressReporter) {
-        Task.detached(priority: .utility) {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            for plan in plans {
-                for path in filesToDownload(path: plan.originalPath, leftOut: plan.leftOut) {
-                    // Copying still fetches what is not asked for here, one by
-                    // one, so a nearly full Mac isn't filled any faster.
-                    let free = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-                    if reporter.isCancelled() || (free ?? 0) < 5_000_000_000 { return }
-                    try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: path))
+        Task.detached(priority: .userInitiated) {
+            let files = plans
+                .flatMap { filesToDownload(path: $0.originalPath, leftOut: $0.leftOut) }
+                .map { path -> (url: URL, size: UInt64) in
+                    let url = URL(fileURLWithPath: path)
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                    // Even a tiny file takes up a 4 KB block.
+                    return (url, UInt64(max(size, 4096)))
                 }
+                // Smallest first: those spend the most time waiting per byte.
+                .sorted { $0.size < $1.size }
+            // Whatever doesn't fit is fetched by the copy itself, a few at a time.
+            var room = roomForDownloads
+            for file in files {
+                if reporter.isCancelled() || file.size > room { return }
+                room -= file.size
+                try? FileManager.default.startDownloadingUbiquitousItem(at: file.url)
             }
         }
     }
