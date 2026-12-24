@@ -21,33 +21,44 @@ struct MovingFrame: View {
 
     var body: some View {
         let dark = colorScheme == .dark
-        VStack(spacing: 4) {
-            Canvas { context, size in
-                let scale = min(size.width / 480, size.height / 560)
-                context.translateBy(x: (size.width - 480 * scale) / 2, y: size.height - 452 * scale)
-                context.scaleBy(x: scale, y: scale)
-                PocketScene(state: state, now: now, still: still, dark: dark).draw(in: context)
-            }
-            .frame(maxWidth: 400, maxHeight: 440)
-            .accessibilityHidden(true)
+        GeometryReader { window in
+            let size = window.size
+            let scale = max(0.3, min(400 / 480, (size.width - 40) / 480, (size.height - 130) / 452))
+            let top = max(0, (size.height - 452 * scale - 118) / 2 - 20 * scale)
+            ZStack(alignment: .top) {
+                // The canvas covers the window so papers fall from its very top.
+                Canvas { context, _ in
+                    context.translateBy(x: (size.width - 480 * scale) / 2, y: top)
+                    context.scaleBy(x: scale, y: scale)
+                    PocketScene(state: state, now: now, still: still, dark: dark, ceiling: -top / scale).draw(in: context)
+                }
+                .accessibilityHidden(true)
 
-            Text(title)
-                .font(.system(size: 24, weight: .semibold))
-                .padding(.top, 10)
-            Text(timeText)
-                .font(.system(size: 15, weight: .medium))
-                .monospacedDigit()
-            Text(detail)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(minHeight: 18)
+                VStack(spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 24, weight: .semibold))
+                    Text(timeText)
+                        .font(.system(size: 15, weight: .medium))
+                        .monospacedDigit()
+                        .padding(.bottom, 3)
+                    if state.stage == .moving || state.stage == .checking {
+                        Text(state.file.isEmpty ? " " : state.file)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 420)
+                        Text(numbers)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, top + 452 * scale + 8)
+            }
+            .frame(width: size.width, height: size.height, alignment: .top)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(dark ? Color(hex: 0x131716) : .white)
         .contentShape(Rectangle())
     }
@@ -71,17 +82,13 @@ struct MovingFrame: View {
         }
     }
 
-    private var detail: String {
-        guard state.stage == .moving || state.stage == .checking, state.total > 0 else { return " " }
+    private var numbers: String {
+        guard state.total > 0 else { return " " }
         let done = min(state.completed, state.total)
-        var parts = [String]()
-        if !state.file.isEmpty { parts.append(state.file) }
-        parts.append("\(formatBytes(done)) of \(formatBytes(state.total))")
+        let amount = "\(formatBytes(done)) of \(formatBytes(state.total))"
         let seconds = now.timeIntervalSince(state.phaseSince)
-        if seconds > 1 {
-            parts.append("\(Int(Double(done) / 1_000_000 / seconds)) MB a second")
-        }
-        return parts.joined(separator: ", ")
+        guard seconds > 1 else { return amount }
+        return "\(amount), \(Int(Double(done) / 1_000_000 / seconds)) MB a second"
     }
 }
 
@@ -91,6 +98,8 @@ private struct PocketScene {
     let now: Date
     let still: Bool
     let dark: Bool
+    /// The top of the window.
+    let ceiling: Double
 
     private enum Kind { case doc, photo, film, music, code }
     private struct Paper {
@@ -188,11 +197,12 @@ private struct PocketScene {
     private func place(_ i: Int, fallen u: Double, rest: Double) -> Paper {
         let n = i % Self.kinds.count
         let sway = still ? 0 : sin(u * 5 + Double(i)) * 26 * (1 - u)
+        let start = min(-120, ceiling - 110)
         let spin: Double = i % 2 == 0 ? -80 : 70
         return Paper(
             kind: Self.kinds[n],
             x: 240 + Self.offsets[n] * (0.35 + 0.65 * u) + sway,
-            y: -200 + (rest + 200) * u * u,
+            y: start + (rest - start) * u * u,
             tilt: Self.tilts[n] + (1 - u) * spin,
             opacity: 1,
             badge: 0
@@ -225,7 +235,7 @@ private struct PocketScene {
 
         // Papers may start above the tile but never show below or beside it.
         var inside = context
-        var opening = Path(CGRect(x: 80, y: -700, width: 320, height: 960))
+        var opening = Path(CGRect(x: 80, y: ceiling - 300, width: 320, height: 560 - ceiling))
         opening.addPath(tile)
         inside.clip(to: opening)
         for paper in papers() { draw(paper, in: inside) }
@@ -408,7 +418,7 @@ enum MovingPreview {
             s.total = total
             s.completed = UInt64(Double(total) * part)
             s.checked = checked
-            s.file = "Holiday video.mov"
+            s.file = "A very long file name that somebody forgot to shorten before they saved it.mov"
             s.timeLeft = "about 40 sec left"
             return s
         }
