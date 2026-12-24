@@ -193,6 +193,8 @@ pub fn execute_restore(
         p.finish_phase();
     }
 
+    transfer::set_modes(&staging, &entry.checksums)?;
+
     // Step 4: Swap into place, keeping whatever was there
     if plan.original_path.symlink_metadata().is_ok() {
         let aside = sibling(

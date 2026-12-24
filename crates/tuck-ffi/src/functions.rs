@@ -120,7 +120,7 @@ fn archive_entry_from_ffi(e: &FfiArchiveEntry) -> tuck_core::manifest::ArchiveEn
             .map(|c| tuck_core::manifest::FileChecksum {
                 relative_path: c.relative_path.clone(),
                 hash: c.hash.clone(),
-                size_bytes: c.size_bytes,
+                size_bytes: c.size_bytes, mode: None,
             })
             .collect(),
         drive_name: e.drive_name.clone(),

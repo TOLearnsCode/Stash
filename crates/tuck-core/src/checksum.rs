@@ -71,7 +71,7 @@ pub fn hash_directory(
         checksums.push(FileChecksum {
             relative_path: rel,
             hash,
-            size_bytes: size,
+            size_bytes: size, mode: None,
         });
         if let Some(p) = progress {
             p.advance(size);
@@ -94,7 +94,7 @@ pub fn hash_path(path: &Path, progress: Option<&dyn Progress>) -> TuckResult<Vec
         Ok(vec![FileChecksum {
             relative_path: String::new(),
             hash,
-            size_bytes: size,
+            size_bytes: size, mode: None,
         }])
     }
 }

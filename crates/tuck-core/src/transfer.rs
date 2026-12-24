@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -312,7 +313,9 @@ pub fn copy_files(
 ) -> TuckResult<Vec<FileChecksum>> {
     run_parallel(files, progress, |f, report| {
         let (hash, size_bytes) = copy_one(&join(src, &src_names.of(&f.rel)), &join(dst, &dst_names.of(&f.rel)), f.size, f.mtime, report)?;
-        Ok(FileChecksum { relative_path: f.rel.clone(), hash, size_bytes })
+        let path = join(src, &src_names.of(&f.rel));
+        let mode = fs::metadata(&path).io_context(&path)?.permissions().mode() & 0o7777;
+        Ok(FileChecksum { relative_path: f.rel.clone(), hash, size_bytes, mode: Some(mode) })
     })
 }
 
@@ -323,6 +326,17 @@ pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord], names: Names) -> Tuc
             fs::remove_file(&path).io_context(&path)?;
         }
         std::os::unix::fs::symlink(&link.target, &path).io_context(&path)?;
+    }
+    Ok(())
+}
+
+/// Put back the permissions saved in the manifest.
+pub fn set_modes(root: &Path, files: &[FileChecksum]) -> TuckResult<()> {
+    for file in files {
+        if let Some(mode) = file.mode {
+            let path = join(root, &file.relative_path);
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).io_context(&path)?;
+        }
     }
     Ok(())
 }

@@ -78,12 +78,19 @@ for fs in ("APFS", "ExFAT"):
         make_files(folder)
         before = describe(folder)
         start = time.time()
+        run("cp", "-Rp", str(folder), f"/Volumes/{drive}/plain")
+        run("sync")
+        copied = time.time() - start
+        start = time.time()
+        run("rm", "-rf", f"/Volumes/{drive}/plain")
+        print(f"{fs}: plain cp {copied:.1f}s, plain rm {time.time() - start:.1f}s", flush=True)
+        start = time.time()
         run(TUCK, "add", str(folder), "--drive", drive, "--no-confirm")
         moved = time.time() - start
         assert not folder.exists(), "the original should be gone after a move"
         start = time.time()
         restore(folder, drive)
-        print(f"{fs}: moved in {moved:.1f}s, put back in {time.time() - start:.1f}s")
+        print(f"{fs}: moved in {moved:.1f}s, put back in {time.time() - start:.1f}s", flush=True)
         after = describe(folder)
         problems = [(n, before.get(n), after.get(n)) for n in sorted(before.keys() | after.keys()) if before.get(n) != after.get(n)]
         for p in problems[:10]:

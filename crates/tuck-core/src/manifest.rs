@@ -14,6 +14,9 @@ pub struct FileChecksum {
     pub relative_path: String,
     pub hash: String,
     pub size_bytes: u64,
+    /// Permissions, which exFAT drives can't store. Missing in older manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
 }
 
 /// A symlink inside an archived folder. Kept in the manifest because some drive
@@ -126,6 +129,7 @@ mod tests {
                 relative_path: String::new(),
                 hash: "abc123".to_string(),
                 size_bytes: 1024,
+                mode: None,
             }],
             drive_name: "TestDrive".to_string(),
             symlinks: Vec::new(),
