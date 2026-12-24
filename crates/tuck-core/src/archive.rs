@@ -50,10 +50,14 @@ pub fn plan_add(path: &Path, drive: &DriveInfo, force: bool) -> TuckResult<AddPl
 
     // Check if already archived in manifest
     let manifest = Manifest::load(&drive.root_path)?;
-    if manifest.find_entry(&original_path).is_some() {
-        if !force {
-            return Err(TuckError::AlreadyExists(original_path));
-        }
+    // A record whose files are gone (deleted in Finder, say) protects nothing,
+    // so it doesn't block a new copy. execute_add replaces it.
+    let copy_exists = !matches!(
+        archive_path.symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    if manifest.find_entry(&original_path).is_some() && copy_exists && !force {
+        return Err(TuckError::AlreadyExists(original_path));
     }
 
     let is_directory = original_path.is_dir();

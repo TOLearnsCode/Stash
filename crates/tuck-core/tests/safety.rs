@@ -130,6 +130,18 @@ fn an_earlier_copy_only_counts_if_it_is_identical() {
 }
 
 #[test]
+fn a_copy_deleted_by_hand_does_not_block_a_new_one() {
+    let t = setup();
+    let plan = plan_add(&t.src, &t.drive, false).unwrap();
+    execute_add(&plan, None).unwrap();
+    assert!(plan_add(&t.src, &t.drive, false).is_err());
+    fs::remove_dir_all(&plan.archive_path).unwrap();
+    execute_add(&plan_add(&t.src, &t.drive, false).unwrap(), None).unwrap();
+    assert!(matches_archive(&t.src, &t.drive, None).unwrap());
+    assert_eq!(Manifest::load(&t.drive.root_path).unwrap().entries.len(), 1);
+}
+
+#[test]
 fn special_files_stop_the_move() {
     let t = setup();
     let _sock = std::os::unix::net::UnixListener::bind(t.src.join("s")).unwrap();
