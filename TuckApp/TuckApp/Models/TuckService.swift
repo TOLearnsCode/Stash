@@ -64,20 +64,28 @@ class TuckService {
         }
     }
 
-    func addFile(at path: String) async {
+    /// Adds one item after another. Two at once would overwrite each other's
+    /// records on the drive. Stops at the first problem.
+    func addFiles(at paths: [String], keepOriginals: Bool) async {
+        for path in paths {
+            guard await addFile(at: path, keepOriginal: keepOriginals) else { return }
+        }
+    }
+
+    private func addFile(at path: String, keepOriginal: Bool) async -> Bool {
         guard let drive = selectedDrive else {
             error = AppError(title: "No Drive", message: "Please connect and select a drive first.")
-            return
+            return false
         }
 
         let plan: FfiAddPlan
         do {
-            plan = try planAdd(path: path, drive: drive)
+            plan = try planAdd(path: path, drive: drive, force: false)
         } catch {
             await MainActor.run {
                 self.error = AppError(title: "Add Error", message: describeError(error))
             }
-            return
+            return false
         }
 
         let progress = ProgressReporter()
@@ -88,18 +96,22 @@ class TuckService {
 
         do {
             let _ = try executeAdd(plan: plan, progress: progress)
-            try deleteLocal(path: plan.originalPath)
+            if !keepOriginal {
+                try deleteLocal(path: plan.originalPath)
+            }
             await MainActor.run {
                 self.currentProgress = nil
                 self.isLoading = false
                 self.loadEntries()
             }
+            return true
         } catch {
             await MainActor.run {
                 self.currentProgress = nil
                 self.isLoading = false
                 self.error = AppError(title: "Add Failed", message: describeError(error))
             }
+            return false
         }
     }
 

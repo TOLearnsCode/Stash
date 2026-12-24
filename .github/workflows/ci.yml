@@ -30,6 +30,8 @@ jobs:
         with:
           name: tuck-command-line
           path: out/tuck
+      - name: Move files to a real Mac disk and back
+        run: python3 scripts/mac-roundtrip.py out/tuck
       - name: Build app
         run: |
           brew install xcodegen
@@ -40,6 +42,17 @@ jobs:
             -configuration Release -derivedDataPath build
           hdiutil create -volname Tuck -srcfolder build/Build/Products/Release/Tuck.app \
             -ov -format UDZO ../out/Tuck.dmg
+      - name: Check the app opens
+        run: |
+          open TuckApp/build/Build/Products/Release/Tuck.app
+          sleep 8
+          pgrep -x Tuck
+          screencapture -x out/app.png || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-screenshot
+          path: out/app.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: tuck-app
