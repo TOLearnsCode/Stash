@@ -1,59 +1,24 @@
-name: Test and build
-
-on:
-  push:
-    branches: ["**"]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+name: debug
+on: { push: { branches: [debug-exfat] } }
 jobs:
   mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - name: Run tests on macOS
-        run: cargo test
-      - name: Build command line tool
-        run: |
-          cargo build --release --target aarch64-apple-darwin --bin tuck
-          cargo build --release --target x86_64-apple-darwin --bin tuck
-          mkdir out
-          lipo -create -output out/tuck \
-            target/aarch64-apple-darwin/release/tuck \
-            target/x86_64-apple-darwin/release/tuck
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tuck-command-line
-          path: out/tuck
-      - name: Move files to a real Mac disk and back
-        run: python3 scripts/mac-roundtrip.py out/tuck
-      - name: Build app
-        run: |
-          brew install xcodegen
-          ./build-ffi.sh
-          cd TuckApp
-          xcodegen generate
-          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
-            -configuration Release -derivedDataPath build
-          hdiutil create -volname Tuck -srcfolder build/Build/Products/Release/Tuck.app \
-            -ov -format UDZO ../out/Tuck.dmg
-      - name: Check the app opens
-        run: |
-          open TuckApp/build/Build/Products/Release/Tuck.app
-          sleep 8
-          pgrep -x Tuck
-          screencapture -x out/app.png || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-screenshot
-          path: out/app.png
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tuck-app
-          path: out/Tuck.dmg
+      - run: |
+          set +e
+          cargo build --release --bin tuck 2>&1 | tail -1
+          hdiutil create -size 200m -fs ExFAT -volname DBG /tmp/d.dmg; hdiutil attach /tmp/d.dmg
+          W=$HOME/dbg; mkdir -p "$W/f/many" "$W/f/empty folder"; for i in $(seq 1 400); do echo $i > "$W/f/many/note $i.txt"; done
+          echo x > "$W/f/zero"; xattr -w user.t red "$W/f/zero"; ln -s nowhere "$W/f/broken link"; ln -s zero "$W/f/link"; echo a > "$W/f/café 你好.txt"
+          target/release/tuck add "$W/f" --drive DBG --no-confirm --keep-local
+          D=/Volumes/DBG$W/f
+          echo "== after add"; ls -la "$D"; ls -a "$D/many" | head -5; ls -a "$D/many" | wc -l
+          cat > /tmp/r.rs <<'R'
+          fn main(){let p=std::env::args().nth(1).unwrap();for i in 0..8{let r=std::fs::remove_dir_all(&p);println!("pass {i}: {r:?}");if r.is_ok(){break}
+          for d in [p.clone(),format!("{p}/many")]{if let Ok(e)=std::fs::read_dir(&d){let v:Vec<_>=e.map(|x|x.map(|x|x.file_name())).collect();println!("  {} left in {d}: {:?}",v.len(),&v[..v.len().min(4)])}}}}
+          R
+          rustc -O -o /tmp/r /tmp/r.rs; cp -R "$D" /Volumes/DBG/copy2; /tmp/r "$D"
+          echo "== ls"; ls -la "$D" "$D/many" | head -20
+          echo "== rm -rf copy2"; rm -rf /Volumes/DBG/copy2; echo rc $?; ls -la /Volumes/DBG/copy2 | head
+          echo "== rm -rf D"; rm -rf "$D"; echo rc $?; ls -laR "$D" | head
