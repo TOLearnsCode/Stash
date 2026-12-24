@@ -7,18 +7,24 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           set +e
-          cargo build --release --bin tuck 2>&1 | tail -1
-          hdiutil create -size 200m -fs ExFAT -volname DBG /tmp/d.dmg; hdiutil attach /tmp/d.dmg
-          W=$HOME/dbg; mkdir -p "$W/f/many" "$W/f/empty folder"; for i in $(seq 1 400); do echo $i > "$W/f/many/note $i.txt"; done
-          echo x > "$W/f/zero"; xattr -w user.t red "$W/f/zero"; ln -s nowhere "$W/f/broken link"; ln -s zero "$W/f/link"; echo a > "$W/f/café 你好.txt"
-          target/release/tuck add "$W/f" --drive DBG --no-confirm --keep-local
-          D=/Volumes/DBG$W/f
-          echo "== after add"; ls -la "$D"; ls -a "$D/many" | head -5; ls -a "$D/many" | wc -l
-          cat > /tmp/r.rs <<'R'
-          fn main(){let p=std::env::args().nth(1).unwrap();for i in 0..8{let r=std::fs::remove_dir_all(&p);println!("pass {i}: {r:?}");if r.is_ok(){break}
-          for d in [p.clone(),format!("{p}/many")]{if let Ok(e)=std::fs::read_dir(&d){let v:Vec<_>=e.map(|x|x.map(|x|x.file_name())).collect();println!("  {} left in {d}: {:?}",v.len(),&v[..v.len().min(4)])}}}}
-          R
-          rustc -O -o /tmp/r /tmp/r.rs; cp -R "$D" /Volumes/DBG/copy2; /tmp/r "$D"
-          echo "== ls"; ls -la "$D" "$D/many" | head -20
-          echo "== rm -rf copy2"; rm -rf /Volumes/DBG/copy2; echo rc $?; ls -la /Volumes/DBG/copy2 | head
-          echo "== rm -rf D"; rm -rf "$D"; echo rc $?; ls -laR "$D" | head
+          for FS in ExFAT "MS-DOS FAT32" APFS HFS+; do
+          hdiutil create -size 200m -fs "$FS" -volname DBG /tmp/d.dmg -ov >/dev/null; hdiutil attach /tmp/d.dmg >/dev/null
+          echo "== $FS"
+          python3 - <<'P'
+          import os,unicodedata as u
+          names=["caf\u00e9","\u00c5ngstr\u00f6m","\ud55c\uae00","\u4f60\u597d","o\u0323\u0301","\u212b","\u1ecd\u0301"]
+          for n in names:
+            for form in("NFC","NFD"):
+              d="/Volumes/DBG/t"; os.makedirs(d,exist_ok=True); w=u.normalize(form,n); open(f"{d}/{w}","w").write("x")
+              seen=[x for x in os.listdir(d) if not x.startswith("._")][0]
+              ok={f:os.path.exists(f"{d}/{u.normalize(f,n)}") for f in("NFC","NFD")}
+              res={}
+              for tag,x in(("listed",seen),("NFD",u.normalize("NFD",n)),("NFC",u.normalize("NFC",n))):
+                try: os.unlink(f"{d}/{x}"); res="deleted by "+tag; break
+                except OSError as e: pass
+              else: res="STUCK"
+              left=os.listdir(d); os.rename(d,f"/Volumes/DBG/old{len(os.listdir('/Volumes/DBG'))}")
+              print(ascii(n),"written",form,"listed as",[f for f in("NFC","NFD") if u.normalize(f,n)==seen],"open",ok,res)
+          P
+          hdiutil detach /Volumes/DBG -force >/dev/null
+          done
