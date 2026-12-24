@@ -30,11 +30,12 @@ struct Problem {
 
 @MainActor @Observable
 final class StashModel {
-    enum Screen { case add, check, moving, done, drive }
+    enum Screen { case add, check, moving, done, clean, drive }
 
     var screen = Screen.add
     /// Files are being dragged over the window.
     var isDropping = false
+    let cleaner = Cleaner()
     var drives: [FfiDriveInfo] = []
     var drive: FfiDriveInfo?
     var entries: [FfiArchiveEntry] = []
@@ -170,6 +171,13 @@ final class StashModel {
         }
     }
 
+    /// Takes what is ticked on the "Free up space" screen to the move list.
+    func moveTicked() {
+        let paths = cleaner.chosen
+        cleaner.ticked = []
+        add(paths.map { URL(fileURLWithPath: $0) })
+    }
+
     func remove(_ item: QueueItem) {
         queue.removeAll { $0.id == item.id }
     }
@@ -218,6 +226,7 @@ final class StashModel {
                 let speed = Self.speed(total, since: started)
                 await Self.showFinish(reporter)
                 await MainActor.run {
+                    if !kept { self.cleaner.remove(jobs.map(\.path)) }
                     self.queue = []
                     self.destination = .same
                     self.newFolderName = ""

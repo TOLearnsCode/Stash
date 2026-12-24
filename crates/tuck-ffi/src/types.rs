@@ -157,3 +157,42 @@ pub struct FfiRebuildable {
     pub to_download: u64,
     pub how: String,
 }
+
+// --- Scan ---
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiFound {
+    pub path: String,
+    pub size_bytes: u64,
+    pub idle_days: u64,
+    pub note: String,
+    pub can_bin: bool,
+}
+
+impl From<tuck_core::scan::Item> for FfiFound {
+    fn from(i: tuck_core::scan::Item) -> Self {
+        FfiFound {
+            path: i.path.to_string_lossy().into_owned(),
+            size_bytes: i.size,
+            idle_days: i.idle_days,
+            note: i.note.to_string(),
+            can_bin: i.can_bin,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDuplicates {
+    /// Of each copy.
+    pub size_bytes: u64,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiScan {
+    pub old: Vec<FfiFound>,
+    pub rebuildable: Vec<FfiFound>,
+    pub check: Vec<FfiFound>,
+    pub duplicates: Vec<FfiDuplicates>,
+    pub unreadable: u64,
+}

@@ -9,7 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiRebuildable, FfiSortItem};
+use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiDuplicates, FfiRebuildable, FfiScan, FfiSortItem};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -36,6 +36,34 @@ pub fn plan_add(path: String, drive: FfiDriveInfo, folder: Option<String>, leave
         plan.leave_out_rebuildable();
     }
     Ok(plan.into())
+}
+
+/// Finds what is using space. Only looks. `root` is the home folder if None.
+#[uniffi::export]
+pub fn scan_for_space(root: Option<String>, older_than_days: u64, min_size: u64, progress: Option<Box<dyn FfiProgress>>) -> Result<FfiScan, FfiTuckError> {
+    let home = std::env::var_os("HOME").and_then(|h| Path::new(&h).canonicalize().ok());
+    let root = root
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.clone())
+        .ok_or_else(|| FfiTuckError::from(tuck_core::error::TuckError::Other("Can't find your home folder.".into())))?;
+    let bridge = progress.map(ProgressBridge::new);
+    let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
+    let report = tuck_core::scan::scan(&tuck_core::scan::ScanOptions { root, home, older_than_days, min_size }, progress_ref)?;
+    let list = |items: Vec<tuck_core::scan::Item>| items.into_iter().map(Into::into).collect();
+    Ok(FfiScan {
+        old: list(report.old),
+        rebuildable: list(report.rebuildable),
+        check: list(report.check),
+        duplicates: report
+            .duplicates
+            .into_iter()
+            .map(|g| FfiDuplicates {
+                size_bytes: g.size,
+                paths: g.paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            })
+            .collect(),
+        unreadable: report.unreadable as u64,
+    })
 }
 
 /// Folders inside it that a tool can make again, such as node_modules.

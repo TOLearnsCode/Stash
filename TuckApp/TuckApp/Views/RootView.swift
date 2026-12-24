@@ -48,6 +48,7 @@ struct RootView: View {
         case .add, .moving: AddView()
         case .check: CheckView()
         case .done: DoneView()
+        case .clean: CleanView()
         case .drive: DriveView()
         }
     }
@@ -55,7 +56,8 @@ struct RootView: View {
     private var header: some View {
         ZStack {
             HStack(spacing: 2) {
-                tab("Move", selected: model.screen != .drive) { model.screen = .add }
+                tab("Move", selected: model.screen != .drive && model.screen != .clean) { model.screen = .add }
+                tab("Free up space", selected: model.screen == .clean) { model.screen = .clean }
                 tab("On my drive", selected: model.screen == .drive) {
                     model.refreshDrives()
                     model.screen = .drive

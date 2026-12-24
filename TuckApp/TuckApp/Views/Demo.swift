@@ -74,6 +74,23 @@ enum Demo {
                 set(.done)
             }),
             ("drive", { set(.drive) }),
+            ("cleanstart", { set(.clean) }),
+            ("clean", {
+                func found(_ path: String, _ gigabytes: Double, _ note: String = "", days: UInt64 = 0, bin: Bool = true) -> FfiFound {
+                    FfiFound(path: "\(home)/\(path)", sizeBytes: UInt64(gigabytes * 1e9), idleDays: days, note: note, canBin: bin)
+                }
+                model.cleaner.found = FfiScan(
+                    old: [found("Movies/Drone clips", 7.5, days: 420), found("Documents/Year 1 notes", 4.2, days: 250)],
+                    rebuildable: [
+                        found("Library/Developer/Xcode/DerivedData", 6.1, "Xcode build files. Quit Xcode first"),
+                        found("Documents/Web project/node_modules", 0.3, "run npm install to get it back"),
+                    ],
+                    check: [found("Library/Developer/CoreSimulator", 14.8, "iPhone simulators. Remove unused ones in Xcode", bin: false)],
+                    duplicates: [FfiDuplicates(sizeBytes: 1_100_000_000, paths: ["\(home)/Downloads/Lecture.mov", "\(home)/Desktop/Lecture.mov"])],
+                    unreadable: 0)
+                model.cleaner.ticked = ["\(home)/Movies/Drone clips", "\(home)/Downloads/Lecture.mov"]
+                set(.clean)
+            }),
         ]
         for mode in ["light", "dark"] {
             UserDefaults.standard.set(mode, forKey: "appearance")
@@ -142,5 +159,25 @@ enum Demo {
         }
         check(model.entries.isEmpty && contents() == before, "everything came back the same")
         model.message = ""
+
+        let folder = files.deletingLastPathComponent().appendingPathComponent("stash-scan")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let copies = ["one.bin", "two.bin"].map { folder.appendingPathComponent($0).path }
+        let data = Data((0..<60_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        for copy in copies { FileManager.default.createFile(atPath: copy, contents: data) }
+        let cleaner = model.cleaner
+        cleaner.scan(root: folder.path)
+        for _ in 0..<600 where cleaner.progress != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        check(cleaner.found?.duplicates.map(\.paths) == [copies], "the scan finds the duplicate")
+        cleaner.ticked = Set(copies)
+        cleaner.moveToBin()
+        check(cleaner.problem != nil && !cleaner.isBinning, "it won't bin every copy")
+        cleaner.problem = nil
+        cleaner.ticked = [copies[1]]
+        cleaner.moveToBin()
+        for _ in 0..<100 where cleaner.isBinning { try? await Task.sleep(for: .milliseconds(100)) }
+        check(FileManager.default.fileExists(atPath: copies[0]) && !FileManager.default.fileExists(atPath: copies[1]) && cleaner.problem == nil, "one copy goes to the Bin and one stays")
+        cleaner.found = nil
+        cleaner.message = ""
     }
 }

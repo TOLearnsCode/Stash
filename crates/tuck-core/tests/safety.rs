@@ -291,6 +291,35 @@ fn only_missing_copies_can_be_forgotten() {
 }
 
 #[test]
+fn a_scan_can_be_stopped_and_flags_what_not_to_bin() {
+    let home = TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    for (dir, file) in [(".npm", "x"), ("Library/Caches", "y"), (".sometool", "z")] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+        fs::write(home.join(dir).join(file), vec![1u8; 2_000_000]).unwrap();
+    }
+    let opts = ScanOptions { root: home.clone(), home: Some(home.clone()), older_than_days: 1, min_size: 1_000_000 };
+    let r = scan(&opts, None).unwrap();
+    let flag = |name: &str| {
+        r.rebuildable.iter().chain(&r.check).find(|i| i.path == home.join(name)).map(|i| i.can_bin)
+    };
+    assert_eq!(flag(".npm"), Some(true));
+    assert_eq!(flag("Library/Caches"), Some(false));
+    assert_eq!(flag(".sometool"), Some(false));
+
+    struct Stopped;
+    impl Progress for Stopped {
+        fn start_phase(&self, _: &str, _: u64) {}
+        fn advance(&self, _: u64) {}
+        fn finish_phase(&self) {}
+        fn cancelled(&self) -> bool {
+            true
+        }
+    }
+    assert!(scan(&opts, Some(&Stopped)).is_err());
+}
+
+#[test]
 fn rebuildable_folders_are_left_out_only_when_asked() {
     let t = setup();
     for dir in ["node_modules/pkg/node_modules/deep", "web/node_modules", "notes/node_modules"] {

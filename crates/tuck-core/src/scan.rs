@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::error::{IoContext, TuckResult};
+use crate::error::{IoContext, TuckError, TuckResult};
 use crate::progress::Progress;
 use crate::protect::protected_reason;
 use crate::transfer::{hash_uncached, run_parallel};
@@ -27,6 +27,8 @@ pub struct Item {
     /// Days since anything inside was changed or opened, as far as is known.
     pub idle_days: u64,
     pub note: &'static str,
+    /// False for things that have to be cleared inside an app or tool.
+    pub can_bin: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -48,22 +50,37 @@ pub struct ScanReport {
     pub unreadable: usize,
 }
 
-/// Known places in the home folder. (path, true = rebuildable, note)
-const HOME_SPOTS: &[(&str, bool, &str)] = &[
-    (".Trash", true, "Bin. Empty it in Finder"),
-    ("Library/Caches", true, "app caches. Quit apps first; they rebuild them"),
-    ("Library/Developer/Xcode/DerivedData", true, "Xcode build files"),
-    ("Library/Developer/Xcode/iOS DeviceSupport", true, "Xcode re-creates this when a device connects"),
-    (".npm", true, "npm download cache"),
-    (".cache", true, "tool caches"),
-    (".cargo/registry", true, "Rust download cache"),
-    (".gradle/caches", true, "Gradle cache"),
-    ("Library/Developer/Xcode/Archives", false, "Xcode archives. Keep any for apps you have released"),
-    ("Library/Developer/CoreSimulator", false, "iPhone simulators. Remove unused ones in Xcode"),
-    ("Library/Application Support/MobileSync/Backup", false, "iPhone/iPad backups. May be your only backup. Manage in Finder"),
-    ("Library/Messages/Attachments", false, "message attachments. Delete inside Messages only"),
-    ("Library/Containers/com.docker.docker", false, "Docker data. Clean up inside Docker"),
-    (".ollama/models", false, "local AI models. Remove with: ollama rm <name>"),
+enum Spot {
+    /// Can be downloaded or built again, and is safe to put in the Bin whole.
+    Rebuildable,
+    /// Same, but best cleared by the app or tool itself.
+    ClearElsewhere,
+    Check,
+}
+use Spot::*;
+
+/// Known places in the home folder.
+const HOME_SPOTS: &[(&str, Spot, &str)] = &[
+    (".Trash", ClearElsewhere, "Bin. Empty it in Finder"),
+    ("Library/Caches", ClearElsewhere, "app caches. Clear them inside each app"),
+    ("Library/Developer/Xcode/DerivedData", Rebuildable, "Xcode build files. Quit Xcode first"),
+    ("Library/Developer/Xcode/iOS DeviceSupport", Rebuildable, "Xcode re-creates this when a device connects"),
+    (".npm", Rebuildable, "npm download cache"),
+    (".cache", ClearElsewhere, "tool caches. Can include AI models you downloaded"),
+    (".cargo/registry", Rebuildable, "Rust download cache"),
+    (".gradle/caches", Rebuildable, "Gradle cache"),
+    ("Library/Developer/Xcode/Archives", Check, "Xcode archives. Keep any for apps you have released"),
+    ("Library/Developer/CoreSimulator", Check, "iPhone simulators. Remove unused ones in Xcode"),
+    ("Library/Application Support/MobileSync/Backup", Check, "iPhone/iPad backups. May be your only backup. Manage in Finder"),
+    ("Library/Messages/Attachments", Check, "message attachments. Delete inside Messages only"),
+    ("Library/Containers/com.docker.docker", Check, "Docker data. Clean up inside Docker"),
+    (".ollama/models", Check, "local AI models. Remove with: ollama rm <name>"),
+];
+
+/// Outside the home folder. Xcode keeps downloaded simulators in one of these.
+const SYSTEM_SPOTS: &[(&str, &str)] = &[
+    ("/Library/Developer/CoreSimulator/Images", "iPhone simulators. Delete old ones in Xcode, Settings, Components"),
+    ("/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime", "iPhone simulators. Delete old ones in Xcode, Settings, Components"),
 ];
 
 const PACKAGES: &[&str] = &[
@@ -76,7 +93,12 @@ fn junk_note(dir: &Path, name: &str) -> Option<&'static str> {
     match name {
         "node_modules" if parent.join("package.json").exists() => Some("run npm install to get it back"),
         "target" if parent.join("Cargo.toml").exists() => Some("Rust build files"),
-        ".venv" | "venv" if dir.join("pyvenv.cfg").exists() => Some("Python environment. Re-create from requirements"),
+        ".venv" | "venv"
+            if dir.join("pyvenv.cfg").exists()
+                && (parent.join("requirements.txt").exists() || parent.join("pyproject.toml").exists()) =>
+        {
+            Some("Python environment. Re-create from requirements")
+        }
         "Pods" if parent.join("Podfile").exists() => Some("run pod install to get it back"),
         ".next" if parent.join("package.json").exists() => Some("Next.js build files"),
         _ => None,
@@ -111,15 +133,20 @@ struct Scanner<'a> {
     seen_links: HashSet<u64>,
     by_size: HashMap<u64, Vec<PathBuf>>,
     report: ScanReport,
+    progress: Option<&'a dyn Progress>,
 }
 
 impl Scanner<'_> {
+    fn stopped(&self) -> bool {
+        self.progress.is_some_and(|p| p.cancelled())
+    }
+
     fn idle_days(&self, newest: u64) -> u64 {
         self.now.saturating_sub(newest) / 86_400
     }
 
     fn item(&self, path: &Path, t: &Subtree, note: &'static str) -> Item {
-        Item { path: path.to_path_buf(), size: t.size, idle_days: self.idle_days(t.newest), note }
+        Item { path: path.to_path_buf(), size: t.size, idle_days: self.idle_days(t.newest), note, can_bin: true }
     }
 
     fn is_old(&self, t: &Subtree) -> bool {
@@ -137,6 +164,9 @@ impl Scanner<'_> {
     fn measure(&mut self, path: &Path) -> Subtree {
         let mut t = Subtree { complete: true, ..Default::default() };
         for entry in walkdir::WalkDir::new(path).follow_links(false).same_file_system(true) {
+            if self.stopped() {
+                break;
+            }
             let Some(meta) = entry.ok().and_then(|e| e.metadata().ok()) else {
                 t.complete = false;
                 self.report.unreadable += 1;
@@ -150,6 +180,18 @@ impl Scanner<'_> {
         t
     }
 
+    fn look_at(&mut self, path: &Path, kind: &Spot, note: &'static str) {
+        if !path.is_dir() || self.stopped() {
+            return;
+        }
+        let t = self.measure(path);
+        if t.size < self.opts.min_size {
+            return;
+        }
+        let item = Item { can_bin: matches!(kind, Rebuildable), ..self.item(path, &t, note) };
+        if matches!(kind, Check) { self.report.check.push(item) } else { self.report.rebuildable.push(item) }
+    }
+
     /// Returns the subtree's totals and the old items found inside it. If the
     /// whole folder is old, the caller reports the folder instead of its parts.
     fn visit(&mut self, dir: &Path) -> (Subtree, Vec<Item>) {
@@ -160,8 +202,14 @@ impl Scanner<'_> {
             total.complete = false;
             return (total, found);
         };
+        if let (Some(p), Some(name)) = (self.progress, dir.file_name()) {
+            p.file(&name.to_string_lossy());
+        }
         let is_home = self.opts.home.as_deref() == Some(dir);
         for entry in entries.flatten() {
+            if self.stopped() {
+                break;
+            }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -206,7 +254,7 @@ impl Scanner<'_> {
             let protected = protected_reason(&path, self.opts.home.as_deref()).is_some();
             if ext == "photoslibrary" && sub.size >= self.opts.min_size {
                 let item = self.item(&path, &sub, "Photos library. Move it by hand, then re-select it in Photos");
-                self.report.check.push(item);
+                self.report.check.push(Item { can_bin: false, ..item });
             } else if matches!(ext.as_str(), "dmg" | "pkg") && meta.is_file() && sub.size >= self.opts.min_size {
                 let item = self.item(&path, &sub, "installer. Not needed once the app is installed");
                 self.report.rebuildable.push(item);
@@ -253,23 +301,30 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
         seen_links: HashSet::new(),
         by_size: HashMap::new(),
         report: ScanReport::default(),
+        progress,
     };
     if let Some(p) = progress {
         p.start_phase("Looking through your files", 0);
     }
     let (_, old) = s.visit(&root);
     if opts.home.as_deref() == Some(root.as_path()) {
-        for (rel, rebuildable, note) in HOME_SPOTS {
-            let path = root.join(rel);
-            if !path.is_dir() {
-                continue;
-            }
-            let t = s.measure(&path);
-            if t.size >= opts.min_size {
-                let item = s.item(&path, &t, note);
-                if *rebuildable { s.report.rebuildable.push(item) } else { s.report.check.push(item) }
+        for (rel, kind, note) in HOME_SPOTS {
+            s.look_at(&root.join(rel), kind, note);
+        }
+        for (path, note) in SYSTEM_SPOTS {
+            s.look_at(Path::new(path), &Check, note);
+        }
+        // Other hidden folders belong to tools, and some are huge.
+        for entry in fs::read_dir(&root).io_context(&root)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let known = HOME_SPOTS.iter().any(|(spot, ..)| spot.split('/').next() == Some(name.as_str()));
+            if name.starts_with('.') && !known && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                s.look_at(&entry.path(), &Check, "hidden folder. A tool you installed keeps its files here");
             }
         }
+    }
+    if s.stopped() {
+        return Err(TuckError::Cancelled);
     }
     let mut report = s.report;
     report.old = old.into_iter().filter(|i| !opened_recently(&i.path, opts.older_than_days)).collect();
@@ -286,7 +341,7 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
         p.start_phase("Comparing possible duplicates", same_size.iter().map(|(s, _)| s).sum());
     }
     // A file that can't be read is left out, not a reason to stop.
-    let hashes = run_parallel(&same_size, progress, |(_, path)| path.display().to_string(), |(_, path), report| Ok(hash_uncached(path, report).ok()))?;
+    let hashes = run_parallel(&same_size, progress, |(_, path)| path.file_name().unwrap_or_default().to_string_lossy().into_owned(), |(_, path), report| Ok(hash_uncached(path, report).ok()))?;
     if let Some(p) = progress {
         p.finish_phase();
     }
