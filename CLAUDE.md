@@ -54,7 +54,7 @@ SwiftUI app (macOS 14.0+, no sandbox) in `TuckApp/`. Uses xcodegen (`project.yml
 
 - `TuckService.swift` — `@Observable` model wrapping FFI calls
 - `ProgressReporter.swift` — thread-safe `FfiProgress` implementation
-- Views: `ContentView` (NavigationSplitView), `SidebarView` (searchable list), `DetailView`, `DrivePicker`, `ProgressOverlay`
+- Views: `ContentView` (NavigationSplitView), `SidebarView` (searchable list), `DetailView`, `DrivePicker`, `MovingView` (animated progress screen; run with `STASH_RENDER=<folder>` to draw sample frames)
 - Long-running FFI calls run on background threads via `Task.detached`
 
 ### CLI commands (tuck-cli)
