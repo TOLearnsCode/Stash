@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AddView: View {
     @Environment(StashModel.self) private var model
+    @State private var showAll = false
 
     var body: some View {
         if model.queue.isEmpty {
@@ -34,8 +35,14 @@ struct AddView: View {
                     RoundButton(symbol: "plus", label: "Add more files") { model.chooseFiles() }
                 }
                 LazyVStack(spacing: 0) {
-                    ForEach(model.queue) { item in
+                    // A long list would push the folder choice out of sight.
+                    ForEach(showAll ? model.queue : Array(model.queue.prefix(4))) { item in
                         QueueRow(item: item)
+                    }
+                    if model.queue.count > 4 {
+                        Button(showAll ? "Show fewer" : "Show all \(model.queue.count)") { showAll.toggle() }
+                            .buttonStyle(.smallQuiet)
+                            .padding(.top, 12)
                     }
                 }
                 VStack(alignment: .leading, spacing: 10) {

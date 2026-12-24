@@ -2,11 +2,17 @@ import SwiftUI
 
 /// For the build: STASH_SHOTS=<folder> opens the app with example files, saves
 /// a picture of every screen and quits, so changes can be looked at.
+/// With STASH_TRY=<folder> and STASH_DRIVE=<name> it first moves the files in
+/// that folder to that drive and back for real, and fails if anything differs.
 enum Demo {
     static var folder: String? { ProcessInfo.processInfo.environment["STASH_SHOTS"] }
 
     @MainActor static func run(_ model: StashModel) async {
         guard let folder else { return }
+        let environment = ProcessInfo.processInfo.environment
+        if let files = environment["STASH_TRY"], let drive = environment["STASH_DRIVE"] {
+            await moveForReal(model, files: URL(fileURLWithPath: files), drive: drive)
+        }
         let home = NSHomeDirectory()
         let drive = FfiDriveInfo(name: "My SSD", mountPath: "/", rootPath: "/Volumes/My SSD")
         func item(_ path: String, _ gigabytes: Double, folder: Bool = false, cloud: Bool = false) -> QueueItem {
@@ -69,5 +75,53 @@ enum Demo {
         }
         UserDefaults.standard.removeObject(forKey: "appearance")
         exit(0)
+    }
+
+    @MainActor private static func moveForReal(_ model: StashModel, files: URL, drive: String) async {
+        func check(_ ok: Bool, _ what: String) {
+            print("TRY \(ok ? "ok" : "FAILED"): \(what) \(model.problem?.message ?? "")")
+            if !ok { exit(1) }
+        }
+        func wait(for screen: StashModel.Screen) async {
+            for _ in 0..<600 where model.screen != screen { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        func contents() -> [String: Data] {
+            let urls = (try? FileManager.default.contentsOfDirectory(at: files, includingPropertiesForKeys: nil)) ?? []
+            return Dictionary(uniqueKeysWithValues: urls.map { ($0.lastPathComponent, (try? Data(contentsOf: $0)) ?? Data()) })
+        }
+        func send(keep: Bool) async {
+            model.add(before.keys.sorted().map { files.appendingPathComponent($0) })
+            for _ in 0..<100 where model.queue.contains(where: { $0.size == nil }) { try? await Task.sleep(for: .milliseconds(50)) }
+            model.destination = .sorted
+            model.keepOriginals = keep
+            model.start()
+        }
+        let before = contents()
+        model.refreshDrives()
+        model.choose(model.drives.first { $0.name == drive })
+        check(model.drive != nil && before.count > 6, "found the drive and \(before.count) files")
+
+        await send(keep: false)
+        try? await Task.sleep(for: .milliseconds(150))
+        model.progress?.cancel()
+        await wait(for: .check)
+        check(model.screen == .check && model.problem == nil && model.entries.isEmpty && contents() == before, "Stop leaves everything as it was")
+
+        await send(keep: true)
+        await wait(for: .done)
+        check(model.entries.count == before.count && contents() == before, "copy keeps the originals")
+
+        await send(keep: false)
+        await wait(for: .done)
+        check(contents().isEmpty, "move deletes the originals")
+        let places = Set(model.entries.map { $0.folder(on: model.drive!) })
+        check(places == ["Images / Login page", "Other"], "sorted into \(places.sorted())")
+
+        for entry in model.entries {
+            model.putBack(entry)
+            await wait(for: .drive)
+        }
+        check(model.entries.isEmpty && contents() == before, "everything came back the same")
+        model.message = ""
     }
 }

@@ -4,7 +4,7 @@
 
 Stash copies your files to your drive, checks every copy, and only then deletes the originals. When you need something again, it goes back exactly where it was.
 
-> This is an early test version. Try it with **Copy & Keep Originals** first, and keep a backup of anything you can't lose.
+> This is an early test version. Choose **Keep them** the first time, and keep a backup of anything you can't lose.
 
 ## Why not just drag files in Finder?
 
@@ -17,17 +17,22 @@ Stash copies your files to your drive, checks every copy, and only then deletes 
 
 You need macOS 14 or newer.
 
-1. Get `Tuck.dmg` from the [releases page](https://github.com/TOLearnsCode/Stash/releases). The app inside is still called Tuck.
-2. Open it and drag Tuck into Applications.
+1. Get `Stash.dmg` from the [releases page](https://github.com/TOLearnsCode/Stash/releases).
+2. Open it and drag Stash into Applications.
 3. The app isn't signed with a paid Apple account yet, so macOS will block it the first time. If you're happy to run it, go to System Settings, Privacy & Security, and choose Open Anyway.
 
 ## How to use it
 
 1. Plug in your drive and open the app.
 2. Drag in files or folders, or press the plus.
-3. Choose **Copy & Keep Originals** or **Move & Delete Originals**.
+3. Pick where they go on the drive: the same folders as on your Mac, a folder of your choice, or let Stash sort them.
+4. Choose **Keep them** or **Delete them and free up space**.
 
-To get something back, select it and press Restore.
+You can press Stop while it's copying. Nothing is deleted until every file has been copied and checked.
+
+To get something back, open **On my drive** and press **Put back**.
+
+**How sorting works:** files go into Images, Videos, Audio, Documents or Other. Five or more with the same name, like "Login page 1" to "Login page 6", get their own folder. Your own folders and code projects are never split up.
 
 **Using iCloud?** If your Desktop and Documents sync with iCloud, moving files out also removes them from iCloud and your other Apple devices.
 
@@ -47,6 +52,6 @@ Every change runs on a real Mac. It moves about 3,000 files to an APFS disk and 
 
 ## Credits
 
-Stash is a modified copy of [Tuck](https://github.com/legendword/tuck) by legendword. This version copies faster, fixes ways files could be lost, and adds the scan, the time estimate and protected folders.
+Stash is a modified copy of [Tuck](https://github.com/legendword/tuck) by legendword. This version copies faster, fixes ways files could be lost, has a new design, and adds sorting, the scan, the time estimate and protected folders.
 
 [MIT licence](LICENSE)

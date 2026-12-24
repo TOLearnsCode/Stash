@@ -89,7 +89,7 @@ struct CheckView: View {
         let synced = model.queue.filter(\.inICloud)
         guard let first = synced.first else { return nil }
         let what = synced.count == 1 ? "\(first.name) looks" : "\(synced.count) of these look"
-        return "\(what) synced with iCloud. Deleting from your Mac removes from your iPhone and other devices too."
+        return "\(what) synced with iCloud. Deleting from your Mac also deletes from iCloud and your other devices."
     }
 }
 

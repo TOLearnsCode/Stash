@@ -49,17 +49,17 @@ jobs:
           xcodegen generate
           xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
             -configuration Release -derivedDataPath build
-          APP_PATH="build/Build/Products/Release/Tuck.app"
+          APP_PATH="build/Build/Products/Release/Stash.app"
           test -d "$APP_PATH" || { echo "App not found at $APP_PATH"; exit 1; }
 
       - name: Create DMG
         run: |
-          APP_PATH="TuckApp/build/Build/Products/Release/Tuck.app"
+          APP_PATH="TuckApp/build/Build/Products/Release/Stash.app"
           DMG_DIR=$(mktemp -d)
           cp -R "$APP_PATH" "$DMG_DIR/"
           ln -s /Applications "$DMG_DIR/Applications"
-          hdiutil create -volname "Tuck" -srcfolder "$DMG_DIR" \
-            -ov -format UDZO Tuck.dmg
+          hdiutil create -volname "Stash" -srcfolder "$DMG_DIR" \
+            -ov -format UDZO Stash.dmg
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -67,10 +67,10 @@ jobs:
           name: Test version ${{ github.ref_name }}
           prerelease: true
           body: |
-            An early test version. Try Copy & Keep Originals first, and keep a backup of anything you can't lose.
+            An early test version. Try Keep them first, and keep a backup of anything you can't lose.
 
-            - Tuck.dmg: the app, for macOS 14 or newer
+            - Stash.dmg: the app, for macOS 14 or newer
             - tuck-macos-universal: the command line version
           files: |
             tuck-macos-universal
-            Tuck.dmg
+            Stash.dmg
