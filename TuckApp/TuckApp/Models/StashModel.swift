@@ -10,6 +10,8 @@ struct QueueItem: Identifiable, Equatable {
     var size: UInt64?
     /// How much of it is only in iCloud and has to be downloaded first.
     var toDownload: UInt64 = 0
+    /// Folders like node_modules, which a tool can make again.
+    var rebuildable: [FfiRebuildable] = []
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
@@ -31,6 +33,8 @@ final class StashModel {
     enum Screen { case add, check, moving, done, drive }
 
     var screen = Screen.add
+    /// Files are being dragged over the window.
+    var isDropping = false
     var drives: [FfiDriveInfo] = []
     var drive: FfiDriveInfo?
     var entries: [FfiArchiveEntry] = []
@@ -40,6 +44,7 @@ final class StashModel {
     var destination = Destination.same
     var newFolderName = ""
     var keepOriginals = true
+    var leaveOutRebuildable = false
     var progress: ProgressReporter?
     var problem: Problem?
     var pending: FfiPendingOperation?
@@ -153,10 +158,12 @@ final class StashModel {
             Task.detached {
                 let size = try? pathSize(path: path)
                 let toDownload = sizeToDownload(path: path)
+                let rebuildable = findRebuildable(path: path)
                 await MainActor.run {
                     if let i = self.queue.firstIndex(where: { $0.path == path }) {
                         self.queue[i].size = size ?? 0
                         self.queue[i].toDownload = toDownload
+                        self.queue[i].rebuildable = rebuildable
                     }
                 }
             }
@@ -168,9 +175,13 @@ final class StashModel {
     }
 
     var totalSize: UInt64 { queue.reduce(0) { $0 + ($1.size ?? 0) } }
-    var toDownload: UInt64 { queue.reduce(0) { $0 + $1.toDownload } }
+    var rebuildable: [FfiRebuildable] { queue.flatMap(\.rebuildable) }
+    private var leftOut: [FfiRebuildable] { leaveOutRebuildable ? rebuildable : [] }
+    var sizeToCopy: UInt64 { totalSize - min(totalSize, leftOut.reduce(0) { $0 + $1.sizeBytes }) }
+    private var onlyInICloud: UInt64 { queue.reduce(0) { $0 + $1.toDownload } }
+    var toDownload: UInt64 { onlyInICloud - min(onlyInICloud, leftOut.reduce(0) { $0 + $1.toDownload }) }
     /// Files that are only in iCloud take no space on the Mac.
-    var spaceToFree: UInt64 { totalSize - min(totalSize, toDownload) }
+    var spaceToFree: UInt64 { totalSize - min(totalSize, onlyInICloud) }
 
     var newFolderProblem: String? {
         let name = newFolderName.trimmingCharacters(in: .whitespaces)
@@ -195,18 +206,20 @@ final class StashModel {
         guard let drive, !queue.isEmpty else { return }
         let jobs = zip(queue.map(\.path), folders()).map { (path: $0, folder: $1) }
         let keep = keepOriginals
-        let total = totalSize
+        let leaveOut = leaveOutRebuildable && !rebuildable.isEmpty
+        let total = sizeToCopy
         let reporter = begin()
         Task.detached {
             do {
                 let started = Date()
-                let kept = try Self.move(jobs, to: drive, keep: keep, reporter: reporter)
+                let kept = try Self.move(jobs, to: drive, keep: keep, leaveOut: leaveOut, reporter: reporter)
                 let speed = Self.speed(total, since: started)
                 await Self.showFinish(reporter)
                 await MainActor.run {
                     self.queue = []
                     self.destination = .same
                     self.newFolderName = ""
+                    self.leaveOutRebuildable = false
                     self.finished = (
                         kept ? "Copied" : "Moved",
                         kept ? "Your originals are still on your Mac." : "Your Mac now has \(self.macFree) free.",
@@ -224,22 +237,23 @@ final class StashModel {
     }
 
     /// Returns whether the originals were kept.
-    nonisolated private static func move(_ jobs: [(path: String, folder: String?)], to drive: FfiDriveInfo, keep: Bool, reporter: ProgressReporter) throws -> Bool {
+    nonisolated private static func move(_ jobs: [(path: String, folder: String?)], to drive: FfiDriveInfo, keep: Bool, leaveOut: Bool, reporter: ProgressReporter) throws -> Bool {
         var plans: [FfiAddPlan] = []
         var copiedBefore: [String] = []
         for job in jobs {
             do {
-                plans.append(try planAdd(path: job.path, drive: drive, folder: job.folder))
+                plans.append(try planAdd(path: job.path, drive: drive, folder: job.folder, leaveOut: leaveOut))
             } catch FfiTuckError.AlreadyExists {
                 copiedBefore.append(job.path)
             }
         }
         // Copied earlier with the originals kept. If both are still the same,
         // there is nothing to copy. Checked first, so a problem stops everything.
-        for path in copiedBefore where try !matchesArchive(path: path, drive: drive, progress: reporter) {
+        for path in copiedBefore where try !matchesArchive(path: path, drive: drive, ignoreLeftOut: leaveOut, progress: reporter) {
             let name = (path as NSString).lastPathComponent
-            throw FfiTuckError.Other(message: "A different version of \(name) is already on the drive. Rename yours to keep both.")
+            throw FfiTuckError.Other(message: "The copy of \(name) already on the drive isn't the same as the one on your Mac. Rename yours to keep both.")
         }
+        askForDownloads(plans, reporter)
         if !plans.isEmpty { try executeBatch(plans: plans, progress: reporter) }
         if keep || reporter.isCancelled() { return true }
 
@@ -252,6 +266,24 @@ final class StashModel {
             throw LeftBehind(names: stuck)
         }
         return false
+    }
+
+    /// Asks iCloud for every missing file up front, so many are on their way
+    /// while others are being copied. macOS ignores this for a whole folder,
+    /// so it has to be file by file.
+    nonisolated private static func askForDownloads(_ plans: [FfiAddPlan], _ reporter: ProgressReporter) {
+        Task.detached(priority: .utility) {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            for plan in plans {
+                for path in filesToDownload(path: plan.originalPath, leftOut: plan.leftOut) {
+                    // Copying still fetches what is not asked for here, one by
+                    // one, so a nearly full Mac isn't filled any faster.
+                    let free = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+                    if reporter.isCancelled() || (free ?? 0) < 5_000_000_000 { return }
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: path))
+                }
+            }
+        }
     }
 
     func putBack(_ entry: FfiArchiveEntry) {

@@ -46,6 +46,8 @@ pub struct FfiArchiveEntry {
     pub archived_at: i64,
     pub size_bytes: u64,
     pub file_count: u64,
+    /// Folders that were left behind, such as node_modules.
+    pub left_out: Vec<String>,
 }
 
 impl FfiArchiveEntry {
@@ -60,6 +62,7 @@ impl FfiArchiveEntry {
             archived_at: e.archived_at.timestamp(),
             size_bytes: e.size_bytes,
             file_count: e.checksums.len() as u64,
+            left_out: e.left_out.clone(),
         }
     }
 }
@@ -74,6 +77,7 @@ pub struct FfiAddPlan {
     pub drive_root: String,
     pub is_directory: bool,
     pub size_bytes: u64,
+    pub left_out: Vec<String>,
 }
 
 impl From<AddPlan> for FfiAddPlan {
@@ -85,6 +89,7 @@ impl From<AddPlan> for FfiAddPlan {
             drive_root: p.drive_root.to_string_lossy().into_owned(),
             is_directory: p.is_directory,
             size_bytes: p.size_bytes,
+            left_out: p.left_out,
         }
     }
 }
@@ -98,6 +103,7 @@ impl From<FfiAddPlan> for AddPlan {
             drive_root: PathBuf::from(p.drive_root),
             is_directory: p.is_directory,
             size_bytes: p.size_bytes,
+            left_out: p.left_out,
         }
     }
 }
@@ -138,4 +144,16 @@ impl From<tuck_core::pending::PendingOperation> for FfiPendingOperation {
 pub struct FfiSortItem {
     pub name: String,
     pub is_directory: bool,
+}
+
+// --- Rebuildable folders ---
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRebuildable {
+    pub relative_path: String,
+    pub name: String,
+    pub files: u64,
+    pub size_bytes: u64,
+    pub to_download: u64,
+    pub how: String,
 }

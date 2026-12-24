@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
-use tuck_core::archive::{delete_local, execute_add, execute_batch, forget_missing, matches_archive, plan_add, plan_add_to};
+use tuck_core::archive::{delete_local, execute_add, execute_batch, forget_missing, matches_archive, matches_archive_except, plan_add, plan_add_to};
 use tuck_core::drive::DriveInfo;
 use tuck_core::manifest::Manifest;
 use tuck_core::pending::PendingOperation;
@@ -288,4 +288,40 @@ fn only_missing_copies_can_be_forgotten() {
     fs::remove_dir_all(&plan.archive_path).unwrap();
     forget_missing(&t.src, &t.drive).unwrap();
     assert!(Manifest::load(&t.drive.root_path).unwrap().entries.is_empty());
+}
+
+#[test]
+fn rebuildable_folders_are_left_out_only_when_asked() {
+    let t = setup();
+    for dir in ["node_modules/pkg/node_modules/deep", "web/node_modules", "notes/node_modules"] {
+        fs::create_dir_all(t.src.join(dir)).unwrap();
+        fs::write(t.src.join(dir).join("index.js"), "module").unwrap();
+    }
+    fs::write(t.src.join("package.json"), "{}").unwrap();
+    fs::write(t.src.join("node_modules/pkg/package.json"), "{}").unwrap();
+    fs::write(t.src.join("web/package.json"), "{}").unwrap();
+
+    // The one in "notes" has no package.json, so it can't be made again.
+    let mut plan = plan_add(&t.src, &t.drive, false).unwrap();
+    let all = plan.size_bytes;
+    assert!(plan.left_out.is_empty());
+    plan.leave_out_rebuildable();
+    assert_eq!(plan.left_out, ["node_modules", "web/node_modules"]);
+    assert!(plan.size_bytes < all);
+    execute_add(&plan, None).unwrap();
+    assert!(!plan.archive_path.join("node_modules").exists());
+    assert!(plan.archive_path.join("notes/node_modules/index.js").exists());
+    assert!(plan.archive_path.join("web/package.json").exists());
+
+    // Not the same as the original, unless the person agreed to that.
+    assert!(!matches_archive(&t.src, &t.drive, None).unwrap());
+    assert!(matches_archive_except(&t.src, &t.drive, true, None).unwrap());
+    fs::write(t.src.join("a.txt"), "bbb").unwrap();
+    assert!(!matches_archive_except(&t.src, &t.drive, true, None).unwrap());
+    fs::write(t.src.join("a.txt"), "aaa").unwrap();
+
+    delete_local(&t.src).unwrap();
+    execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).unwrap();
+    assert!(t.src.join("notes/node_modules/index.js").exists());
+    assert!(!t.src.join("node_modules").exists());
 }

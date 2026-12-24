@@ -104,6 +104,10 @@ private struct EntryRow: View {
         if entry.missing { return "No longer on the drive. It was deleted outside Stash." }
         let size = formatBytes(entry.sizeBytes)
         let files = entry.isDirectory ? "\(size), \(entry.fileCount) files" : size
+        if !entry.leftOut.isEmpty {
+            let names = Set(entry.leftOut.map { ($0 as NSString).lastPathComponent }).sorted().joined(separator: " and ")
+            return "\(files), without \(names)\(onMac ? ", also on your Mac" : "")"
+        }
         return onMac ? "\(files), also on your Mac" : files
     }
 }

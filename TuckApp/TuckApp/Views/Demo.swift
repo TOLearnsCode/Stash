@@ -20,10 +20,13 @@ enum Demo {
         }
         func entry(_ original: String, _ place: String, _ gigabytes: Double, files: UInt64 = 1, missing: Bool = false) -> FfiArchiveEntry {
             FfiArchiveEntry(originalPath: "\(home)/\(original)", drivePath: "/Volumes/My SSD/\(place)", missing: missing, isDirectory: files > 1,
-                            archivedAt: 0, sizeBytes: UInt64(gigabytes * 1e9), fileCount: files)
+                            archivedAt: 0, sizeBytes: UInt64(gigabytes * 1e9), fileCount: files, leftOut: [])
         }
         let few = [item("Downloads/Holiday video.mov", 11), item("Documents/Year 1 notes", 4.2, folder: true, cloud: true)]
         let images = (1...6).map { item("Desktop/Login page \($0).png", 0.01) } + (1...3).map { item("Desktop/Poster \($0).png", 0.01) }
+        var project = item("Documents/Web project", 0.45, folder: true, cloud: true)
+        project.toDownload = 380_000_000
+        project.rebuildable = [FfiRebuildable(relativePath: "node_modules", name: "node_modules", files: 18_204, sizeBytes: 320_000_000, toDownload: 310_000_000, how: "run npm install")]
         let entries = [
             entry("Documents/Year 1 notes", "Users/me/Documents/Year 1 notes", 4.2, files: 312),
             entry("Documents/Coursework", "Uni/Coursework", 3.8, files: 96), entry("Desktop/old.txt", "Uni/old.txt", 0.1, missing: true),
@@ -44,10 +47,21 @@ enum Demo {
         let reporter = ProgressReporter()
         let shots: [(String, () -> Void)] = [
             ("add", { set(.add) }),
-            ("queue", { set(.add, few) }),
+            ("drop", {
+                set(.add)
+                model.isDropping = true
+            }),
+            ("queue", {
+                model.isDropping = false
+                set(.add, few) }),
             ("sort", { set(.add, few + images, .sorted) }),
             ("check", { set(.check, few, keep: false) }),
+            ("project", {
+                set(.check, [project], keep: false)
+                model.leaveOutRebuildable = true
+            }),
             ("moving", {
+                model.leaveOutRebuildable = false
                 reporter.startPhase(phase: "Copying to drive", totalBytes: 2_400_000_000)
                 reporter.advance(bytes: 1_100_000_000)
                 reporter.file(name: "Holiday video.mov", number: 1, total: 1)

@@ -9,7 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiSortItem};
+use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiPendingOperation, FfiRebuildable, FfiSortItem};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -30,10 +30,37 @@ pub fn resolve_drive(
 
 /// `folder` is a folder on the drive, or None to mirror the original path.
 #[uniffi::export]
-pub fn plan_add(path: String, drive: FfiDriveInfo, folder: Option<String>) -> Result<FfiAddPlan, FfiTuckError> {
-    archive::plan_add_to(Path::new(&path), &drive.into(), false, folder.as_deref())
-        .map(Into::into)
-        .map_err(Into::into)
+pub fn plan_add(path: String, drive: FfiDriveInfo, folder: Option<String>, leave_out: bool) -> Result<FfiAddPlan, FfiTuckError> {
+    let mut plan = archive::plan_add_to(Path::new(&path), &drive.into(), false, folder.as_deref())?;
+    if leave_out {
+        plan.leave_out_rebuildable();
+    }
+    Ok(plan.into())
+}
+
+/// Folders inside it that a tool can make again, such as node_modules.
+#[uniffi::export]
+pub fn find_rebuildable(path: String) -> Vec<FfiRebuildable> {
+    tuck_core::rebuild::find(Path::new(&path))
+        .into_iter()
+        .map(|r| FfiRebuildable {
+            relative_path: r.relative_path,
+            name: r.name,
+            files: r.files,
+            size_bytes: r.size_bytes,
+            to_download: r.to_download,
+            how: r.how.to_string(),
+        })
+        .collect()
+}
+
+/// Files that are only in iCloud, apart from those in the `left_out` folders.
+#[uniffi::export]
+pub fn files_to_download(path: String, left_out: Vec<String>) -> Vec<String> {
+    tuck_core::copy::files_to_download(Path::new(&path), &left_out)
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Copies all of them or none. Originals are not touched.
@@ -88,13 +115,13 @@ pub fn restore_item(path: String, drive: FfiDriveInfo, progress: Option<Box<dyn 
 #[uniffi::export]
 pub fn matches_archive(
     path: String,
-    drive: FfiDriveInfo,
+    drive: FfiDriveInfo, ignore_left_out: bool,
     progress: Option<Box<dyn FfiProgress>>,
 ) -> Result<bool, FfiTuckError> {
     let drive_info: tuck_core::drive::DriveInfo = drive.into();
     let bridge = progress.map(ProgressBridge::new);
     let progress_ref: Option<&dyn Progress> = bridge.as_ref().map(|b| b as &dyn Progress);
-    archive::matches_archive(Path::new(&path), &drive_info, progress_ref).map_err(Into::into)
+    archive::matches_archive_except(Path::new(&path), &drive_info, ignore_left_out, progress_ref).map_err(Into::into)
 }
 
 #[uniffi::export]

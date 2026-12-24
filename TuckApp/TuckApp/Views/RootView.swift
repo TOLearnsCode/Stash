@@ -27,7 +27,7 @@ struct RootView: View {
             guard model.screen != .moving else { return false }
             model.add(urls)
             return true
-        }
+        } isTargeted: { model.isDropping = $0 }
         .alert(model.problem?.title ?? "", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK") {}
         } message: {

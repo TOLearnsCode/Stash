@@ -22,6 +22,19 @@ pub struct AddPlan {
     pub drive_root: PathBuf,
     pub is_directory: bool,
     pub size_bytes: u64,
+    /// Folders inside it to leave behind, relative to it. They are not copied,
+    /// and go for good if the original is deleted.
+    pub left_out: Vec<String>,
+}
+
+impl AddPlan {
+    /// Leave rebuildable folders behind. Only call this when the person said so.
+    pub fn leave_out_rebuildable(&mut self) {
+        for found in crate::rebuild::find(&self.original_path) {
+            self.size_bytes = self.size_bytes.saturating_sub(found.size_bytes);
+            self.left_out.push(found.relative_path);
+        }
+    }
 }
 
 /// Plan an add operation: validate paths, compute sizes, check for conflicts.
@@ -84,6 +97,7 @@ pub fn plan_add_to(path: &Path, drive: &DriveInfo, force: bool, folder: Option<&
         drive_root: drive.root_path.clone(),
         is_directory,
         size_bytes,
+        left_out: Vec::new(),
     })
 }
 
@@ -195,7 +209,7 @@ fn copy_and_record(
     // Step 1: List the sources. Anything that can't be carried over is an
     // error here, before a single file is touched.
     let inventories: Vec<Inventory> =
-        plans.iter().map(|p| transfer::inventory(&p.original_path)).collect::<TuckResult<_>>()?;
+        plans.iter().map(|p| transfer::inventory_without(&p.original_path, &p.left_out)).collect::<TuckResult<_>>()?;
 
     // Step 2: Copy, hashing each file as it is read
     if let Some(p) = progress {
@@ -231,7 +245,7 @@ fn copy_and_record(
     // Step 4: If anything was saved, added or removed meanwhile, the copy is
     // already out of date and the original must not be deleted.
     for (plan, inv) in plans.iter().zip(&inventories) {
-        if transfer::inventory(&plan.original_path)? != *inv {
+        if transfer::inventory_without(&plan.original_path, &plan.left_out)? != *inv {
             return Err(TuckError::Other(format!(
                 "{} changed while it was being copied. Nothing was deleted. Close any apps using it and try again.",
                 plan.original_path.display()
@@ -255,6 +269,7 @@ fn copy_and_record(
             checksums: std::mem::replace(&mut copied, rest),
             drive_name: plan.drive_name.clone(),
             symlinks: inv.symlinks,
+            left_out: plan.left_out.clone(),
             location: target.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned()),
         };
         manifest.add_entry(entry.clone())?;
@@ -287,6 +302,17 @@ pub fn matches_archive(
     drive: &DriveInfo,
     progress: Option<&dyn Progress>,
 ) -> TuckResult<bool> {
+    matches_archive_except(path, drive, false, progress)
+}
+
+/// With `ignore_left_out`, folders that were left out of the copy don't count
+/// as a difference. Only for when the person agreed to lose those.
+pub fn matches_archive_except(
+    path: &Path,
+    drive: &DriveInfo,
+    ignore_left_out: bool,
+    progress: Option<&dyn Progress>,
+) -> TuckResult<bool> {
     let original = path
         .canonicalize()
         .map_err(|_| TuckError::PathNotFound(path.to_path_buf()))?;
@@ -297,7 +323,8 @@ pub fn matches_archive(
 
     // Same files, sizes and links as when it was copied? Old manifests left
     // some files out; those count as different, which only means "don't delete".
-    let inv = transfer::inventory(&original)?;
+    let left_out: &[String] = if ignore_left_out { &entry.left_out } else { &[] };
+    let inv = transfer::inventory_without(&original, left_out)?;
     let mut now: Vec<(&str, u64)> = inv.files.iter().map(|f| (f.rel.as_str(), f.size)).collect();
     let mut then: Vec<(&str, u64)> =
         entry.checksums.iter().map(|c| (c.relative_path.as_str(), c.size_bytes)).collect();
@@ -329,7 +356,7 @@ pub fn matches_archive(
         }
     }
     // Nothing may have changed while it was being checked.
-    Ok(transfer::inventory(&original)? == inv)
+    Ok(transfer::inventory_without(&original, left_out)? == inv)
 }
 
 /// Delete the local copy of an archived path.

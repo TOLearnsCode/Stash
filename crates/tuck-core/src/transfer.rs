@@ -72,8 +72,15 @@ fn to_utf8(path: &Path) -> TuckResult<String> {
 
 /// List a tree. Errors on anything that could not be recreated later.
 pub fn inventory(root: &Path) -> TuckResult<Inventory> {
+    inventory_without(root, &[])
+}
+
+/// Like `inventory`, but as if the `left_out` folders were not there.
+pub fn inventory_without(root: &Path, left_out: &[String]) -> TuckResult<Inventory> {
+    let left_out: Vec<PathBuf> = left_out.iter().map(|l| root.join(l)).collect();
     let mut inv = Inventory::default();
-    for entry in WalkDir::new(root).follow_links(false).sort_by_file_name() {
+    let walk = WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter();
+    for entry in walk.filter_entry(|e| !left_out.iter().any(|l| e.path() == l)) {
         let entry = entry.map_err(|e| TuckError::Io {
             path: e.path().unwrap_or(root).to_path_buf(),
             source: e.into(),
@@ -99,6 +106,10 @@ pub fn inventory(root: &Path) -> TuckResult<Inventory> {
     }
     Ok(inv)
 }
+
+/// Files copied at once when some must come from iCloud. The time goes on
+/// waiting for Apple's servers, so this has nothing to do with the processor.
+const ICLOUD_WORKERS: usize = 32;
 
 fn worker_count() -> usize {
     std::env::var("TUCK_JOBS")
@@ -137,6 +148,21 @@ where
     R: Send,
     F: Fn(&T, &Tick) -> TuckResult<R> + Sync,
 {
+    run_on(worker_count(), items, progress, name, work)
+}
+
+fn run_on<T, R, F>(
+    workers: usize,
+    items: &[T],
+    progress: Option<&dyn Progress>,
+    name: impl Fn(&T) -> String + Sync,
+    work: F,
+) -> TuckResult<Vec<R>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, &Tick) -> TuckResult<R> + Sync,
+{
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let results: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
@@ -147,7 +173,7 @@ where
         p.files(items.len());
     }
     std::thread::scope(|scope| {
-        for _ in 0..worker_count().min(items.len()) {
+        for _ in 0..workers.min(items.len()) {
             let tx = tx.clone();
             let (next, stop, results, first_error, work, name) =
                 (&next, &stop, &results, &first_error, &work, &name);
@@ -363,17 +389,26 @@ pub fn copy_jobs(src: &Path, dst: &Path, files: &[FileItem], (src_names, dst_nam
 
 /// Copy files in parallel, returning the hash of what was read from each.
 pub fn copy_files(jobs: &[CopyJob], progress: Option<&dyn Progress>) -> TuckResult<Vec<FileChecksum>> {
-    let name = |j: &CopyJob| {
-        let name = file_name(&j.src, &j.rel);
-        // Reading it makes macOS fetch it first, which can be very slow.
-        let online = fs::symlink_metadata(&j.src).is_ok_and(|m| crate::copy::only_in_icloud(&m));
-        if online { format!("Downloading from iCloud: {name}") } else { name }
+    // Reading a file that is only in iCloud makes macOS fetch it first.
+    let online = |j: &CopyJob| fs::symlink_metadata(&j.src).is_ok_and(|m| crate::copy::only_in_icloud(&m));
+    // Those go last, so the downloads get a head start while the rest is copied.
+    let (last, first): (Vec<usize>, Vec<usize>) = (0..jobs.len()).partition(|&i| online(&jobs[i]));
+    let workers = if last.is_empty() { worker_count() } else { ICLOUD_WORKERS };
+    let order: Vec<usize> = first.into_iter().chain(last).collect();
+    let name = |&i: &usize| {
+        let name = file_name(&jobs[i].src, &jobs[i].rel);
+        if online(&jobs[i]) { format!("Downloading from iCloud: {name}") } else { name }
     };
-    run_parallel(jobs, progress, name, |j, report| {
+    let copied = run_on(workers, &order, progress, name, |&i, report| {
+        let j = &jobs[i];
         let (hash, size_bytes) = copy_one(&j.src, &j.dst, j.size, j.mtime, report)?;
         let mode = fs::metadata(&j.src).io_context(&j.src)?.permissions().mode() & 0o7777;
-        Ok(FileChecksum { relative_path: j.rel.clone(), hash, size_bytes, mode: Some(mode) })
-    })
+        Ok((i, FileChecksum { relative_path: j.rel.clone(), hash, size_bytes, mode: Some(mode) }))
+    });
+    // Back in the order they were asked for.
+    let mut copied = copied?;
+    copied.sort_unstable_by_key(|(i, _)| *i);
+    Ok(copied.into_iter().map(|(_, sum)| sum).collect())
 }
 
 pub fn create_symlinks(dst: &Path, links: &[SymlinkRecord], names: Names) -> TuckResult<()> {

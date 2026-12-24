@@ -33,6 +33,7 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `drive.rs` — scans `/Volumes/`, filters boot volume symlinks. `resolve_drive(name, prefix)` is the main entry point. `DriveInfo` has `mount_path` (physical mount) and `root_path` (effective tuck root, = `mount_path` or `mount_path/prefix`). All other modules use `root_path`. Also provides `check_space()` for disk space validation (used by `plan_add` and `plan_restore`).
 - `transfer.rs` — parallel copy (hashing while reading) and verify. Must carry over or refuse everything it finds, because the caller deletes the original.
 - `sort.rs` — which folder each file goes in when the app sorts them
+- `rebuild.rs` — finds folders such as node_modules that can be left out of a copy, only when the person says so
 - `scan.rs` — read-only search for old, rebuildable and duplicate files
 - `protect.rs` — paths that must not be moved
 - `copy.rs` — folder size and removal

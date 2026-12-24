@@ -40,6 +40,10 @@ To get something back, open **On my drive** and press **Put back**.
 
 **Using iCloud?** If your Desktop and Documents sync with iCloud, moving files out also removes them from iCloud and your other Apple devices.
 
+**Moving a code project?** Stash can leave out folders like `node_modules` that you can install again. That can skip thousands of tiny files.
+
+**Files only in iCloud** have to be downloaded before they can be copied. Stash tells you how much there is before you start.
+
 ## What it looks like
 
 <table><tr>

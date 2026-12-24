@@ -124,37 +124,35 @@ private struct QueueRow: View {
     }
 }
 
-/// The big green target.
+/// The whole panel takes drops and clicks. The pocket lifts when files are over it.
 private struct DropPanel: View {
     @Environment(StashModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { model.chooseFiles() } label: {
-            ZStack {
-                Color(hex: 0x1D3B38)
-                ForEach([(720.0, UInt32(0x234541)), (500, 0x2A504B), (320, 0x325C56), (172, 0x3C6A63)], id: \.0) { size, color in
-                    Circle().fill(Color(hex: color)).frame(width: size, height: size)
-                }
-                .offset(y: -44)
-                VStack(spacing: 22) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(Color(hex: 0x1D3B38))
-                        .frame(width: 80, height: 80)
-                        .background(Color(hex: 0xF3EFE6), in: Circle())
-                    VStack(spacing: 4) {
-                        Text("Drop files here").font(.system(size: 26, weight: .semibold))
-                        Text("or press plus to choose from Finder").font(.system(size: 14)).foregroundStyle(Color(hex: 0xE3EBE8))
-                    }
-                    .foregroundStyle(.white)
-                }
+        let over = model.isDropping
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        VStack(spacing: 22) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 148, height: 148)
+                .scaleEffect(over && !reduceMotion ? 1.08 : 1)
+                .accessibilityHidden(true)
+            VStack(spacing: 5) {
+                Text(over ? "Let go to add them" : "Drop files or folders here").font(.system(size: 22, weight: .semibold))
+                Text("Nothing moves until you say so").font(.system(size: 14)).foregroundStyle(Color.quiet)
             }
-            .frame(maxWidth: 560, maxHeight: 460)
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            Button("Choose files") { model.chooseFiles() }
+                .buttonStyle(MainButtonStyle())
+                .keyboardShortcut(.defaultAction)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Choose files to move")
+        .frame(maxWidth: 560, maxHeight: 460)
+        .background(over ? Color.selected : Color.panel, in: shape)
+        .overlay(shape.strokeBorder(over ? Color.pine : Color.hairline, lineWidth: over ? 2 : 1))
+        .contentShape(shape)
+        .onTapGesture { model.chooseFiles() }
+        .animation(.easeOut(duration: 0.18), value: over)
     }
 }
 

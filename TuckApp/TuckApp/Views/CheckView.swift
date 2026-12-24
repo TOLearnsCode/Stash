@@ -8,7 +8,7 @@ struct CheckView: View {
             VStack(spacing: 26) {
                 Heading("Check before you start")
                 HStack(alignment: .center, spacing: 14) {
-                    side(from, "\(model.queue.count) \(model.queue.count == 1 ? "item" : "items"), \(formatBytes(model.totalSize))")
+                    side(from, "\(model.queue.count) \(model.queue.count == 1 ? "item" : "items"), \(formatBytes(model.sizeToCopy))")
                     Image(systemName: "arrow.right").font(.system(size: 20, weight: .medium)).accessibilityLabel("to")
                     side(model.drive?.name ?? "No drive", to)
                 }
@@ -17,8 +17,9 @@ struct CheckView: View {
                     choice("Keep them", "Your files end up in both places. No space is freed yet.", keep: true)
                     choice("Delete them and free up \(formatBytes(model.spaceToFree))", "Only after the copy has been checked.", keep: false)
                 }
+                if !model.rebuildable.isEmpty { leaveOut }
                 if model.toDownload > 0 {
-                    Label("\(formatBytes(model.toDownload)) of this is only in iCloud. Your Mac has to download it first, which can be slow. To speed it up, press Back, then right-click the folder in Finder and choose Download Now.", systemImage: "icloud.and.arrow.down")
+                    Label("\(formatBytes(model.toDownload)) of this is only in iCloud. Your Mac has to download it first, which can be slow.", systemImage: "icloud.and.arrow.down")
                         .font(.system(size: 13))
                         .foregroundStyle(Color.warning)
                         .fixedSize(horizontal: false, vertical: true)
@@ -44,6 +45,29 @@ struct CheckView: View {
                     .disabled(model.drive == nil || model.queue.isEmpty)
             }
         }
+    }
+
+    private var leaveOut: some View {
+        @Bindable var model = model
+        let found = model.rebuildable
+        let names = Set(found.map(\.name)).sorted().joined(separator: " and ")
+        let how = Set(found.map(\.how)).sorted().joined(separator: ", or ")
+        let files = found.reduce(0) { $0 + $1.files }
+        let size = formatBytes(found.reduce(0) { $0 + $1.sizeBytes })
+        let gone = model.keepOriginals ? "" : " Deleted with the originals."
+        return Toggle(isOn: $model.leaveOutRebuildable) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Leave out \(names)").font(.system(size: 14, weight: .medium))
+                Text("Skips \(files.formatted()) files, \(size).\(gone) To get \(found.count == 1 ? "it" : "them") back, \(how).")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .padding(17)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func side(_ title: String, _ detail: String) -> some View {

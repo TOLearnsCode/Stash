@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod pending;
 pub mod progress;
 pub mod protect;
+pub mod rebuild;
 pub mod restore;
 pub mod scan;
 pub mod sort;

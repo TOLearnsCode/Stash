@@ -71,6 +71,19 @@ pub fn size_to_download(path: &Path) -> u64 {
         .sum()
 }
 
+/// The files that have to be downloaded from iCloud, apart from those inside
+/// `left_out` folders.
+pub fn files_to_download(path: &Path, left_out: &[String]) -> Vec<PathBuf> {
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !left_out.iter().any(|l| e.path() == path.join(l)))
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && only_in_icloud(&m)))
+        .map(|e| e.into_path())
+        .collect()
+}
+
 /// Calculate total size of a path (file or directory) in bytes.
 pub fn path_size(path: &Path) -> TuckResult<u64> {
     if path.is_file() {
