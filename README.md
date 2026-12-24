@@ -1,6 +1,10 @@
-# Stash
+<p align="center"><img src="docs/images/icon.png" alt="Stash app icon" width="128"></p>
 
-**Mac full? Move the stuff you don't use onto an external drive, safely.**
+<h1 align="center">Stash</h1>
+
+<p align="center"><b>Mac full? Move the stuff you don't use onto an external drive, safely.</b></p>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/add-dark.png"><img src="docs/images/add-light.png" alt="The main screen: a green panel that says Drop files here" width="640"></picture></p>
 
 Stash copies your files to your drive, checks every copy, and only then deletes the originals. When you need something again, it goes back exactly where it was.
 
@@ -35,6 +39,16 @@ To get something back, open **On my drive** and press **Put back**.
 **How sorting works:** files go into Images, Videos, Audio, Documents or Other. Five or more with the same name, like "Login page 1" to "Login page 6", get their own folder. Your own folders and code projects are never split up.
 
 **Using iCloud?** If your Desktop and Documents sync with iCloud, moving files out also removes them from iCloud and your other Apple devices.
+
+## What it looks like
+
+<table><tr>
+<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/check-dark.png"><img src="docs/images/check-light.png" alt="The check screen, with Keep them and Delete them" width="100%"></picture><br><b>Keep or delete the originals</b></td>
+<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/moving-dark.png"><img src="docs/images/moving-light.png" alt="Files copying, with the time left" width="100%"></picture><br><b>See the time left, or stop</b></td>
+<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/drive-dark.png"><img src="docs/images/drive-light.png" alt="Files on the drive, each with a Put back button" width="100%"></picture><br><b>Put anything back</b></td>
+</tr></table>
+
+It follows your Mac's light or dark mode.
 
 ## Finding what's filling up your Mac
 
