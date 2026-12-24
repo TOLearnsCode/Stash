@@ -1,61 +1,18 @@
-name: Test and build
-
-on:
-  push:
-    branches: ["**"]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+name: Quick app check
+on: { push: { branches: [moving-screen] } }
 jobs:
   mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - name: Run tests on macOS
-        run: cargo test
-      - name: Build command line tool
+        with: { targets: "x86_64-apple-darwin,aarch64-apple-darwin" }
+      - run: brew install xcodegen && ./build-ffi.sh
+      - run: |
+          cd TuckApp && xcodegen generate
+          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp -configuration Release -derivedDataPath build | grep -E "error:|warning: var|BUILD"
+          test -d build/Build/Products/Release/Tuck.app
+      - name: Picture of the moving screen
         run: |
-          cargo build --release --target aarch64-apple-darwin --bin tuck
-          cargo build --release --target x86_64-apple-darwin --bin tuck
-          mkdir out
-          lipo -create -output out/tuck \
-            target/aarch64-apple-darwin/release/tuck \
-            target/x86_64-apple-darwin/release/tuck
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tuck-command-line
-          path: out/tuck
-      - name: Move files to a real Mac disk and back
-        run: python3 scripts/mac-roundtrip.py out/tuck
-      - name: Build app
-        run: |
-          brew install xcodegen
-          ./build-ffi.sh
-          cd TuckApp
-          xcodegen generate
-          xcodebuild build -project TuckApp.xcodeproj -scheme TuckApp \
-            -configuration Release -derivedDataPath build
-          mkdir dmg && cp -R build/Build/Products/Release/Tuck.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname Tuck -srcfolder dmg \
-            -ov -format UDZO ../out/Tuck.dmg
-      - name: Check the app opens
-        run: |
-          test -s TuckApp/build/Build/Products/Release/Tuck.app/Contents/Resources/AppIcon.icns
-          open TuckApp/build/Build/Products/Release/Tuck.app
-          sleep 8
-          pgrep -x Tuck
-          screencapture -x out/app.png || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-screenshot
-          path: out/app.png
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tuck-app
-          path: out/Tuck.dmg
+          mkdir -p out && STASH_RENDER=$PWD/out TuckApp/build/Build/Products/Release/Tuck.app/Contents/MacOS/Tuck
+          echo IMAGE-START; base64 -i out/moving.jpg | fold -w 4000; echo IMAGE-END

@@ -286,7 +286,7 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
         p.start_phase("Comparing possible duplicates", same_size.iter().map(|(s, _)| s).sum());
     }
     // A file that can't be read is left out, not a reason to stop.
-    let hashes = run_parallel(&same_size, progress, |(_, path), report| Ok(hash_uncached(path, report).ok()))?;
+    let hashes = run_parallel(&same_size, progress, |(_, path)| path.display().to_string(), |(_, path), report| Ok(hash_uncached(path, report).ok()))?;
     if let Some(p) = progress {
         p.finish_phase();
     }

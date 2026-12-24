@@ -1,67 +1,104 @@
 import Foundation
 
+/// What the moving screen needs to draw one frame.
+struct MovingState {
+    enum Stage { case moving, checking, tidying, done }
+
+    var stage = Stage.moving
+    /// True when files are going back to the Mac.
+    var back = false
+    /// When papers started and stopped going in (or out) of the pocket.
+    var movingSince: Date?
+    var movedAt: Date?
+    var doneAt: Date?
+    var phase = ""
+    var phaseSince = Date()
+    var completed: UInt64 = 0
+    var total: UInt64 = 0
+    /// 0 to 1: how much has been checked, across every checking phase.
+    var checked = 0.0
+    var file = ""
+    var timeLeft = ""
+
+    var moved: Double {
+        if stage != .moving { return 1 }
+        return total > 0 ? min(1, Double(completed) / Double(total)) : 0
+    }
+}
+
 final class ProgressReporter: FfiProgress, @unchecked Sendable {
     private let lock = NSLock()
-    private var _phase: String = ""
-    private var _totalBytes: UInt64 = 0
-    private var _completedBytes: UInt64 = 0
-    private var _timeLeft: String = ""
+    private var state = MovingState()
 
-    var phase: String {
+    var snapshot: MovingState {
         lock.lock()
         defer { lock.unlock() }
-        return _phase
+        return state
     }
 
-    var totalBytes: UInt64 {
+    private func change(_ update: (inout MovingState) -> Void) {
         lock.lock()
-        defer { lock.unlock() }
-        return _totalBytes
-    }
-
-    var completedBytes: UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return _completedBytes
-    }
-
-    var timeLeftText: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return _timeLeft
-    }
-
-    var fractionCompleted: Double {
-        let total = totalBytes
-        guard total > 0 else { return 0 }
-        return Double(completedBytes) / Double(total)
+        update(&state)
+        lock.unlock()
     }
 
     func startPhase(phase: String, totalBytes: UInt64) {
-        lock.lock()
-        _phase = phase
-        _totalBytes = totalBytes
-        _completedBytes = 0
-        lock.unlock()
+        change { s in
+            let now = Date()
+            s.phase = phase
+            s.phaseSince = now
+            // A phase without a size (tidying up) keeps the last total, which
+            // is what the finished screen shows.
+            if totalBytes > 0 {
+                s.total = totalBytes
+                s.completed = 0
+            }
+            s.timeLeft = ""
+            switch phase {
+            case "Copying to drive", "Restoring files":
+                s.stage = .moving
+                s.back = phase == "Restoring files"
+                s.movingSince = now
+            case "Removing archive copy":
+                s.stage = .tidying
+                s.checked = 1
+            default:
+                s.stage = .checking
+                if s.movedAt == nil { s.movedAt = now }
+            }
+        }
     }
 
     func advance(bytes: UInt64) {
-        lock.lock()
-        _completedBytes += bytes
-        lock.unlock()
+        change { s in
+            s.completed += bytes
+            guard s.stage == .checking, s.total > 0 else { return }
+            let part = min(1, Double(s.completed) / Double(s.total))
+            // An item already on the drive has both copies checked in turn.
+            switch s.phase {
+            case "Checking the original": s.checked = part / 2
+            case "Checking the copy": s.checked = 0.5 + part / 2
+            default: s.checked = part
+            }
+        }
+    }
+
+    func file(name: String) {
+        change { $0.file = name }
     }
 
     func timeLeft(text: String) {
-        lock.lock()
-        _timeLeft = text
-        lock.unlock()
+        change { $0.timeLeft = text }
     }
 
-    func finishPhase() {
-        lock.lock()
-        _phase = ""
-        _completedBytes = 0
-        _totalBytes = 0
-        lock.unlock()
+    func finishPhase() {}
+
+    /// Everything went well: show the finished screen.
+    func finish() {
+        change { s in
+            s.stage = .done
+            s.checked = 1
+            s.doneAt = Date()
+        }
     }
 }

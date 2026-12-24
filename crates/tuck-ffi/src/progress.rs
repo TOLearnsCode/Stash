@@ -8,6 +8,8 @@ pub trait FfiProgress: Send + Sync {
     fn start_phase(&self, phase: String, total_bytes: u64);
     fn advance(&self, bytes: u64);
     fn finish_phase(&self);
+    /// The file being worked on, a few times a second at most.
+    fn file(&self, name: String);
     /// A fresh estimate, already worded for people: "about 1 min 30 sec left".
     fn time_left(&self, text: String);
 }
@@ -16,11 +18,12 @@ pub trait FfiProgress: Send + Sync {
 pub(crate) struct ProgressBridge {
     inner: Box<dyn FfiProgress>,
     estimate: Mutex<(TimeLeft, Instant)>,
+    named: Mutex<Option<Instant>>,
 }
 
 impl ProgressBridge {
     pub fn new(inner: Box<dyn FfiProgress>) -> Self {
-        Self { inner, estimate: Mutex::new((TimeLeft::default(), Instant::now())) }
+        Self { inner, estimate: Mutex::new((TimeLeft::default(), Instant::now())), named: Mutex::new(None) }
     }
 }
 
@@ -40,6 +43,16 @@ impl tuck_core::progress::Progress for ProgressBridge {
             estimate.1 = now;
             self.inner.time_left(describe_time_left(seconds));
         }
+    }
+
+    fn file(&self, name: &str) {
+        let now = Instant::now();
+        let mut named = self.named.lock().unwrap();
+        if named.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+            return;
+        }
+        *named = Some(now);
+        self.inner.file(name.to_string());
     }
 
     fn finish_phase(&self) {

@@ -8,6 +8,8 @@ pub trait Progress {
     fn start_phase(&self, phase: &str, total_bytes: u64);
     /// Advance progress by the given number of bytes.
     fn advance(&self, bytes: u64);
+    /// Work has started on this file. Several can be in progress at once.
+    fn file(&self, _name: &str) {}
     /// The current phase has finished.
     fn finish_phase(&self);
 }

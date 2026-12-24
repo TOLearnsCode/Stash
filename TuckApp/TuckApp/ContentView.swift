@@ -102,7 +102,7 @@ struct ContentView: View {
         }
         .overlay {
             if tuckService.isLoading, let progress = tuckService.currentProgress {
-                ProgressOverlay(progress: progress)
+                MovingView(progress: progress)
             }
         }
         .alert(

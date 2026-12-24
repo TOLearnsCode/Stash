@@ -108,12 +108,25 @@ fn worker_count() -> usize {
         .clamp(1, 8)
 }
 
+enum Report {
+    File(String),
+    Bytes(u64),
+}
+
+fn file_name(root: &Path, rel: &str) -> String {
+    match rel.rsplit('/').next() {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => root.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+    }
+}
+
 /// Run `work` over all items on several threads. Results keep the item order.
 /// The first error stops the remaining work. Progress is reported from the
 /// calling thread, so `Progress` implementations need not be thread-safe.
 pub(crate) fn run_parallel<T, R, F>(
     items: &[T],
     progress: Option<&dyn Progress>,
+    name: impl Fn(&T) -> String + Sync,
     work: F,
 ) -> TuckResult<Vec<R>>
 where
@@ -125,20 +138,21 @@ where
     let stop = AtomicBool::new(false);
     let results: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
     let first_error: Mutex<Option<TuckError>> = Mutex::new(None);
-    let (tx, rx) = mpsc::channel::<u64>();
+    let (tx, rx) = mpsc::channel::<Report>();
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count().min(items.len()) {
             let tx = tx.clone();
-            let (next, stop, results, first_error, work) =
-                (&next, &stop, &results, &first_error, &work);
+            let (next, stop, results, first_error, work, name) =
+                (&next, &stop, &results, &first_error, &work, &name);
             scope.spawn(move || {
                 let report = |bytes: u64| {
-                    let _ = tx.send(bytes);
+                    let _ = tx.send(Report::Bytes(bytes));
                 };
                 while !stop.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
+                    let _ = tx.send(Report::File(name(item)));
                     match work(item, &report) {
                         Ok(r) => results.lock().unwrap().push((i, r)),
                         Err(e) => {
@@ -150,9 +164,11 @@ where
             });
         }
         drop(tx);
-        for bytes in rx {
-            if let Some(p) = progress {
-                p.advance(bytes);
+        for report in rx {
+            match (progress, report) {
+                (Some(p), Report::Bytes(bytes)) => p.advance(bytes),
+                (Some(p), Report::File(name)) => p.file(&name),
+                (None, _) => {}
             }
         }
     });
@@ -198,7 +214,7 @@ pub fn flush_drive(root: &Path, files: &[FileItem], names: Names) -> TuckResult<
         return Ok(());
     }
     // Not every drive format supports that, so fall back to file by file.
-    run_parallel(files, None, |f, _| {
+    run_parallel(files, None, |_| String::new(), |f, _| {
         let path = join(root, &names.of(&f.rel));
         File::open(&path).and_then(|file| file.sync_all()).io_context(&path)
     })?;
@@ -311,7 +327,7 @@ pub fn copy_files(
     (src_names, dst_names): (Names, Names),
     progress: Option<&dyn Progress>,
 ) -> TuckResult<Vec<FileChecksum>> {
-    run_parallel(files, progress, |f, report| {
+    run_parallel(files, progress, |f| file_name(src, &f.rel), |f, report| {
         let (hash, size_bytes) = copy_one(&join(src, &src_names.of(&f.rel)), &join(dst, &dst_names.of(&f.rel)), f.size, f.mtime, report)?;
         let path = join(src, &src_names.of(&f.rel));
         let mode = fs::metadata(&path).io_context(&path)?.permissions().mode() & 0o7777;
@@ -369,7 +385,7 @@ pub(crate) fn hash_uncached(path: &Path, report: &dyn Fn(u64)) -> TuckResult<Str
 
 /// Read every file back and compare it with the expected hash.
 pub fn verify_files(root: &Path, expected: &[FileChecksum], names: Names, progress: Option<&dyn Progress>) -> TuckResult<()> {
-    run_parallel(expected, progress, |cs, report| {
+    run_parallel(expected, progress, |cs| file_name(root, &cs.relative_path), |cs, report| {
         let path = join(root, &names.of(&cs.relative_path));
         let actual = hash_uncached(&path, report)?;
         if actual != cs.hash {

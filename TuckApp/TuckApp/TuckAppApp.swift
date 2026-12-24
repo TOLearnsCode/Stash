@@ -4,6 +4,10 @@ import SwiftUI
 struct TuckAppApp: App {
     @State private var tuckService = TuckService()
 
+    init() {
+        MovingPreview.renderIfAsked()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

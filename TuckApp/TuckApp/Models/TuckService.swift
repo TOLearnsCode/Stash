@@ -69,12 +69,13 @@ class TuckService {
     /// Adds one item after another. Two at once would overwrite each other's
     /// records on the drive. Stops at the first problem.
     func addFiles(at paths: [String], keepOriginals: Bool) async {
-        for path in paths {
-            guard await addFile(at: path, keepOriginal: keepOriginals) else { return }
+        for (index, path) in paths.enumerated() {
+            let isLast = index == paths.count - 1
+            guard await addFile(at: path, keepOriginal: keepOriginals, isLast: isLast) else { return }
         }
     }
 
-    private func addFile(at path: String, keepOriginal: Bool) async -> Bool {
+    private func addFile(at path: String, keepOriginal: Bool, isLast: Bool) async -> Bool {
         guard let drive = selectedDrive else {
             error = AppError(title: "No Drive", message: "Please connect and select a drive first.")
             return false
@@ -84,7 +85,7 @@ class TuckService {
         do {
             plan = try planAdd(path: path, drive: drive, force: false)
         } catch FfiTuckError.AlreadyExists {
-            return await finishEarlierCopy(of: path, on: drive, keepOriginal: keepOriginal)
+            return await finishEarlierCopy(of: path, on: drive, keepOriginal: keepOriginal, isLast: isLast)
         } catch {
             await MainActor.run {
                 self.error = AppError(title: "Add Error", message: describeError(error))
@@ -105,6 +106,7 @@ class TuckService {
             if !keepOriginal {
                 try deleteLocal(path: plan.originalPath)
             }
+            if isLast { await showFinish(progress) }
             await MainActor.run {
                 self.lastResult = result
                 self.currentProgress = nil
@@ -124,7 +126,7 @@ class TuckService {
 
     /// The item was copied before with its original kept. If both copies are
     /// still identical, only the delete is left to do.
-    private func finishEarlierCopy(of path: String, on drive: FfiDriveInfo, keepOriginal: Bool) async -> Bool {
+    private func finishEarlierCopy(of path: String, on drive: FfiDriveInfo, keepOriginal: Bool, isLast: Bool) async -> Bool {
         let name = (path as NSString).lastPathComponent
         let progress = ProgressReporter()
         await MainActor.run {
@@ -137,6 +139,7 @@ class TuckService {
                 if !keepOriginal {
                     try deleteLocal(path: path)
                 }
+                if isLast { await showFinish(progress) }
             } else {
                 problem = AppError(
                     title: "Already on Your Drive",
@@ -184,6 +187,7 @@ class TuckService {
             let started = Date()
             try executeRestore(plan: plan, keepArchive: keepArchive, progress: progress)
             let result = describeSpeed(bytes: entry.sizeBytes, since: started)
+            await showFinish(progress)
             await MainActor.run {
                 self.lastResult = result
                 self.currentProgress = nil
@@ -197,6 +201,12 @@ class TuckService {
                 self.error = AppError(title: "Restore Failed", message: describeError(error))
             }
         }
+    }
+
+    /// Leaves the last frame up long enough to be read.
+    private func showFinish(_ progress: ProgressReporter) async {
+        progress.finish()
+        try? await Task.sleep(for: .seconds(1.9))
     }
 
     private func describeSpeed(bytes: UInt64, since started: Date) -> String {
