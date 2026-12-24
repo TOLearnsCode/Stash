@@ -100,6 +100,8 @@ struct MovingFrame: View {
         guard state.total > 0 else { return " " }
         let done = min(state.completed, state.total)
         let amount = "\(formatBytes(done)) of \(formatBytes(state.total))"
+        // With lots of small files, the count says more than the speed.
+        if state.fileCount > 1 { return "\(amount), file \(state.fileNumber.formatted()) of \(state.fileCount.formatted())" }
         let seconds = now.timeIntervalSince(state.phaseSince)
         guard seconds > 1 else { return amount }
         return "\(amount), \(Int(Double(done) / 1_000_000 / seconds)) MB a second"

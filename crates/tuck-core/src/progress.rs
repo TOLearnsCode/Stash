@@ -8,6 +8,8 @@ pub trait Progress {
     fn start_phase(&self, phase: &str, total_bytes: u64);
     /// Advance progress by the given number of bytes.
     fn advance(&self, bytes: u64);
+    /// How many files the phase that just started will go through.
+    fn files(&self, _count: usize) {}
     /// Work has started on this file. Several can be in progress at once.
     fn file(&self, _name: &str) {}
     /// Asked often. True makes the operation stop and clean up after itself.
@@ -20,6 +22,9 @@ pub trait Progress {
 
 /// Seconds of recent history used to judge the current speed.
 const WINDOW: Duration = Duration::from_secs(4);
+/// Opening and closing a file takes about as long as copying this many bytes.
+/// Without it, a folder of tiny files looks far slower than it is.
+const PER_FILE: u64 = 100_000;
 
 /// Works out how long is left from how fast things have been going lately, so
 /// the answer goes up when the drive slows down and down when it speeds up.
@@ -42,6 +47,20 @@ impl TimeLeft {
             ..Default::default()
         };
         self.recent.push_back((now, 0));
+    }
+
+    /// Call right after `start_phase`.
+    pub fn files(&mut self, count: usize) {
+        let extra = count as u64 * PER_FILE;
+        self.total += extra;
+        if self.later > 0 {
+            self.later += extra;
+        }
+    }
+
+    /// Work has started on one more file.
+    pub fn file(&mut self) {
+        self.done += PER_FILE;
     }
 
     /// Returns the seconds left, or None while it is too early to tell.
@@ -126,6 +145,23 @@ mod tests {
         t.start_phase("Copying to drive", 10 * GB, now);
         let left = run(&mut t, &mut now, 5 * GB, GB).unwrap();
         assert!((14..=16).contains(&left), "{left}");
+    }
+
+    #[test]
+    fn test_tiny_files_before_a_big_one() {
+        // 10,000 files of 1 KB at 5,000 a second, then 1 GB at 500 MB a second.
+        let mut t = TimeLeft::default();
+        let mut now = Instant::now();
+        t.start_phase("Verifying copy", GB + 10_000_000, now);
+        t.files(10_001);
+        let mut left = None;
+        for _ in 0..5_000 {
+            now += Duration::from_micros(200);
+            t.file();
+            left = t.advance(1_000, now);
+        }
+        // 3 seconds are really left. Counting bytes alone would say 200.
+        assert!((2..=5).contains(&left.unwrap()), "{left:?}");
     }
 
     #[test]

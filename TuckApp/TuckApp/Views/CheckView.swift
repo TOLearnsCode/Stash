@@ -15,7 +15,14 @@ struct CheckView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("The originals on your Mac").font(.system(size: 14, weight: .medium)).padding(.bottom, 2)
                     choice("Keep them", "Your files end up in both places. No space is freed yet.", keep: true)
-                    choice("Delete them and free up \(formatBytes(model.totalSize))", "Only after the copy has been checked.", keep: false)
+                    choice("Delete them and free up \(formatBytes(model.spaceToFree))", "Only after the copy has been checked.", keep: false)
+                }
+                if model.toDownload > 0 {
+                    Label("\(formatBytes(model.toDownload)) of this is only in iCloud. Your Mac has to download it first, which can be slow. To speed it up, press Back, then right-click the folder in Finder and choose Download Now.", systemImage: "icloud.and.arrow.down")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let warning {
                     Label(warning, systemImage: "icloud")

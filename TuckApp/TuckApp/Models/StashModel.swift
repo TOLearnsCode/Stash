@@ -8,6 +8,8 @@ struct QueueItem: Identifiable, Equatable {
     let inICloud: Bool
     /// Nil while it is being worked out.
     var size: UInt64?
+    /// How much of it is only in iCloud and has to be downloaded first.
+    var toDownload: UInt64 = 0
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
@@ -150,8 +152,12 @@ final class StashModel {
             queue.append(QueueItem(path: path, isDirectory: isDirectory.boolValue, inICloud: syncedByIcloud(path: path)))
             Task.detached {
                 let size = try? pathSize(path: path)
+                let toDownload = sizeToDownload(path: path)
                 await MainActor.run {
-                    if let i = self.queue.firstIndex(where: { $0.path == path }) { self.queue[i].size = size ?? 0 }
+                    if let i = self.queue.firstIndex(where: { $0.path == path }) {
+                        self.queue[i].size = size ?? 0
+                        self.queue[i].toDownload = toDownload
+                    }
                 }
             }
         }
@@ -162,6 +168,9 @@ final class StashModel {
     }
 
     var totalSize: UInt64 { queue.reduce(0) { $0 + ($1.size ?? 0) } }
+    var toDownload: UInt64 { queue.reduce(0) { $0 + $1.toDownload } }
+    /// Files that are only in iCloud take no space on the Mac.
+    var spaceToFree: UInt64 { totalSize - min(totalSize, toDownload) }
 
     var newFolderProblem: String? {
         let name = newFolderName.trimmingCharacters(in: .whitespaces)

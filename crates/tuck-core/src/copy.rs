@@ -46,6 +46,31 @@ fn remove_leftovers(path: &Path) -> TuckResult<()> {
     Ok(())
 }
 
+/// True for a file whose contents macOS has moved to iCloud to save space.
+/// It looks normal, but reading it downloads it.
+#[allow(unused_variables)]
+pub fn only_in_icloud(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000; // <sys/stat.h>
+        meta.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Bytes that have to be downloaded from iCloud before they can be copied.
+pub fn size_to_download(path: &Path) -> u64 {
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|entry| entry.ok()?.metadata().ok())
+        .filter(|meta| meta.is_file() && only_in_icloud(meta))
+        .map(|meta| meta.len())
+        .sum()
+}
+
 /// Calculate total size of a path (file or directory) in bytes.
 pub fn path_size(path: &Path) -> TuckResult<u64> {
     if path.is_file() {

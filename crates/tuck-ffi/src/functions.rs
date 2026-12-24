@@ -57,6 +57,12 @@ pub fn path_size(path: String) -> Result<u64, FfiTuckError> {
     tuck_core::copy::path_size(Path::new(&path)).map_err(Into::into)
 }
 
+/// Bytes that have to be downloaded from iCloud before they can be copied.
+#[uniffi::export]
+pub fn size_to_download(path: String) -> u64 {
+    tuck_core::copy::size_to_download(Path::new(&path))
+}
+
 /// Best guess at whether deleting this also deletes it from iCloud.
 #[uniffi::export]
 pub fn synced_by_icloud(path: String) -> bool {

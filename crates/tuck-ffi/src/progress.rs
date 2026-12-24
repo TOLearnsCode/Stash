@@ -8,8 +8,9 @@ pub trait FfiProgress: Send + Sync {
     fn start_phase(&self, phase: String, total_bytes: u64);
     fn advance(&self, bytes: u64);
     fn finish_phase(&self);
-    /// The file being worked on, a few times a second at most.
-    fn file(&self, name: String);
+    /// The file being worked on, a few times a second at most. `number` counts
+    /// from 1 within the current phase.
+    fn file(&self, name: String, number: u64, total: u64);
     /// Asked often: true stops the operation, which cleans up after itself.
     fn is_cancelled(&self) -> bool;
     /// A fresh estimate, already worded for people: "about 1 min 30 sec left".
@@ -20,12 +21,19 @@ pub trait FfiProgress: Send + Sync {
 pub(crate) struct ProgressBridge {
     inner: Box<dyn FfiProgress>,
     estimate: Mutex<(TimeLeft, Instant)>,
-    named: Mutex<Option<Instant>>,
+    named: Mutex<Named>,
+}
+
+#[derive(Default)]
+struct Named {
+    number: u64,
+    total: u64,
+    told: Option<Instant>,
 }
 
 impl ProgressBridge {
     pub fn new(inner: Box<dyn FfiProgress>) -> Self {
-        Self { inner, estimate: Mutex::new((TimeLeft::default(), Instant::now())), named: Mutex::new(None) }
+        Self { inner, estimate: Mutex::new((TimeLeft::default(), Instant::now())), named: Mutex::default() }
     }
 }
 
@@ -47,14 +55,21 @@ impl tuck_core::progress::Progress for ProgressBridge {
         }
     }
 
+    fn files(&self, count: usize) {
+        self.estimate.lock().unwrap().0.files(count);
+        *self.named.lock().unwrap() = Named { total: count as u64, ..Default::default() };
+    }
+
     fn file(&self, name: &str) {
+        self.estimate.lock().unwrap().0.file();
         let now = Instant::now();
         let mut named = self.named.lock().unwrap();
-        if named.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+        named.number += 1;
+        if named.told.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
             return;
         }
-        *named = Some(now);
-        self.inner.file(name.to_string());
+        named.told = Some(now);
+        self.inner.file(name.to_string(), named.number, named.total);
     }
 
     fn cancelled(&self) -> bool {

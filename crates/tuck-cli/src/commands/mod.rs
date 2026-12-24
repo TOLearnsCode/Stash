@@ -67,6 +67,14 @@ impl Progress for CliProgress {
         }
     }
 
+    fn files(&self, count: usize) {
+        self.left.borrow_mut().files(count);
+    }
+
+    fn file(&self, _name: &str) {
+        self.left.borrow_mut().file();
+    }
+
     fn finish_phase(&self) {
         self.bar.borrow().finish_and_clear();
     }

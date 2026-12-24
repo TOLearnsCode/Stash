@@ -16,7 +16,7 @@ enum Demo {
         let home = NSHomeDirectory()
         let drive = FfiDriveInfo(name: "My SSD", mountPath: "/", rootPath: "/Volumes/My SSD")
         func item(_ path: String, _ gigabytes: Double, folder: Bool = false, cloud: Bool = false) -> QueueItem {
-            QueueItem(path: "\(home)/\(path)", isDirectory: folder, inICloud: cloud, size: UInt64(gigabytes * 1e9))
+            QueueItem(path: "\(home)/\(path)", isDirectory: folder, inICloud: cloud, size: UInt64(gigabytes * 1e9), toDownload: cloud ? 1_300_000_000 : 0)
         }
         func entry(_ original: String, _ place: String, _ gigabytes: Double, files: UInt64 = 1, missing: Bool = false) -> FfiArchiveEntry {
             FfiArchiveEntry(originalPath: "\(home)/\(original)", drivePath: "/Volumes/My SSD/\(place)", missing: missing, isDirectory: files > 1,
@@ -50,7 +50,7 @@ enum Demo {
             ("moving", {
                 reporter.startPhase(phase: "Copying to drive", totalBytes: 2_400_000_000)
                 reporter.advance(bytes: 1_100_000_000)
-                reporter.file(name: "Holiday video.mov")
+                reporter.file(name: "Holiday video.mov", number: 1, total: 1)
                 reporter.timeLeft(text: "about 4 sec left")
                 model.progress = reporter
                 set(.moving)

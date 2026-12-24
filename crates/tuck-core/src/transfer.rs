@@ -143,6 +143,9 @@ where
     let first_error: Mutex<Option<TuckError>> = Mutex::new(None);
     let (tx, rx) = mpsc::channel::<Report>();
 
+    if let Some(p) = progress {
+        p.files(items.len());
+    }
     std::thread::scope(|scope| {
         for _ in 0..worker_count().min(items.len()) {
             let tx = tx.clone();
@@ -360,7 +363,13 @@ pub fn copy_jobs(src: &Path, dst: &Path, files: &[FileItem], (src_names, dst_nam
 
 /// Copy files in parallel, returning the hash of what was read from each.
 pub fn copy_files(jobs: &[CopyJob], progress: Option<&dyn Progress>) -> TuckResult<Vec<FileChecksum>> {
-    run_parallel(jobs, progress, |j| file_name(&j.src, &j.rel), |j, report| {
+    let name = |j: &CopyJob| {
+        let name = file_name(&j.src, &j.rel);
+        // Reading it makes macOS fetch it first, which can be very slow.
+        let online = fs::symlink_metadata(&j.src).is_ok_and(|m| crate::copy::only_in_icloud(&m));
+        if online { format!("Downloading from iCloud: {name}") } else { name }
+    };
+    run_parallel(jobs, progress, name, |j, report| {
         let (hash, size_bytes) = copy_one(&j.src, &j.dst, j.size, j.mtime, report)?;
         let mode = fs::metadata(&j.src).io_context(&j.src)?.permissions().mode() & 0o7777;
         Ok(FileChecksum { relative_path: j.rel.clone(), hash, size_bytes, mode: Some(mode) })

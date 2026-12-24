@@ -18,6 +18,8 @@ struct MovingState {
     /// 0 to 1: how much has been checked, across every checking phase.
     var checked = 0.0
     var file = ""
+    var fileNumber: UInt64 = 0
+    var fileCount: UInt64 = 0
     var timeLeft = ""
 
     var moved: Double {
@@ -55,6 +57,7 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
                 s.completed = 0
             }
             s.timeLeft = ""
+            s.fileCount = 0
             switch phase {
             case "Copying to drive", "Restoring files":
                 s.stage = .moving
@@ -86,8 +89,12 @@ final class ProgressReporter: FfiProgress, @unchecked Sendable {
         }
     }
 
-    func file(name: String) {
-        change { $0.file = name }
+    func file(name: String, number: UInt64, total: UInt64) {
+        change { s in
+            s.file = name
+            s.fileNumber = number
+            s.fileCount = total
+        }
     }
 
     func timeLeft(text: String) {
