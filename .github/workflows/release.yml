@@ -64,13 +64,21 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: Test version ${{ github.ref_name }}
+          name: Stash ${{ github.ref_name }}
           prerelease: true
           body: |
-            An early test version. Try Keep them first, and keep a backup of anything you can't lose.
+            An early test version. Choose Keep them first, and keep a backup of anything you can't lose.
 
-            - Stash.dmg: the app, for macOS 14 or newer
-            - tuck-macos-universal: the command line version
+            **What it does**
+            - Moves files to an external drive, checks every copy, and puts them back when you need them
+            - Sorts them by type, and groups files whose names start the same
+            - Finds what's filling your Mac: old files, duplicates and leftovers from coding tools
+            - Tidies what's already on the drive, and checks that it's still fine
+            - Handles files that are only in iCloud, even on a nearly full Mac
+
+            **To install:** download Stash.dmg, open it and drag Stash into Applications. You need macOS 14 or newer. macOS will block it the first time, because it isn't signed with a paid Apple account. To run it, go to System Settings, Privacy & Security, and choose Open Anyway.
+
+            tuck-macos-universal is the command line version.
           files: |
             tuck-macos-universal
             Stash.dmg

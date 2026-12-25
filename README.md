@@ -38,21 +38,28 @@ To get something back, open **On my drive** and press **Put back**.
 
 **How sorting works:** code projects go in Projects and other folders in Folders, always whole. Loose files go into Images, Videos, Audio, Documents or Other. Five or more whose names start the same, like "Wizkid - Essence" and "Wizkid - Joro", get their own folder.
 
+**Tidy** sorts what is already on the drive the same way. It shows you the plan first, and leaves folders you named yourself alone.
+
 **Check my files** reads everything on the drive again and tells you if anything has gone bad. **History** shows what you moved, when and where from.
 
 **Using iCloud?** If your Desktop and Documents sync with iCloud, moving files out also removes them from iCloud and your other Apple devices.
 
 **Moving a code project?** Stash can leave out folders like `node_modules` that you can install again. That can skip thousands of tiny files.
 
-**Files only in iCloud** have to be downloaded before they can be copied. Stash tells you how much there is before you start.
+**Files only in iCloud** have to be downloaded before they can be copied. Stash tells you how much there is before you start. It clears each one off your Mac again once it has been copied, so a nearly full Mac can still move a big folder. The files stay in iCloud unless you choose to delete them.
 
 ## What it looks like
 
-<table><tr>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/check-dark.png"><img src="docs/images/check-light.png" alt="The check screen, with Keep them and Delete them" width="100%"></picture><br><b>Keep or delete the originals</b></td>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/done-dark.png"><img src="docs/images/done-light.png" alt="The finished screen, showing the space freed" width="100%"></picture><br><b>See the space you got back</b></td>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/drive-dark.png"><img src="docs/images/drive-light.png" alt="Files on the drive, each with a Put back button" width="100%"></picture><br><b>Put anything back</b></td>
-</tr></table>
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/sort-dark.png"><img src="docs/images/sort-light.png" alt="Files ready to move, with the folders they will go into" width="100%"></picture><br><b>Sorted by type and name</b></td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/check-dark.png"><img src="docs/images/check-light.png" alt="The check screen, with Keep them and Delete them" width="100%"></picture><br><b>Keep or delete the originals</b></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/done-dark.png"><img src="docs/images/done-light.png" alt="The finished screen, showing the space freed" width="100%"></picture><br><b>See the space you got back</b></td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/drive-dark.png"><img src="docs/images/drive-light.png" alt="Files on the drive, each with a Put back button" width="100%"></picture><br><b>Put anything back</b></td>
+</tr>
+</table>
 
 It follows your Mac's light or dark mode.
 

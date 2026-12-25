@@ -33,6 +33,7 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `drive.rs` — scans `/Volumes/`, filters boot volume symlinks. `resolve_drive(name, prefix)` is the main entry point. `DriveInfo` has `mount_path` (physical mount) and `root_path` (effective tuck root, = `mount_path` or `mount_path/prefix`). All other modules use `root_path`. Also provides `check_space()` for disk space validation (used by `plan_add` and `plan_restore`).
 - `transfer.rs` — parallel copy (hashing while reading) and verify. Must carry over or refuse everything it finds, because the caller deletes the original.
 - `sort.rs` — which folder each file goes in when the app sorts them
+- `tidy.rs` — sorts what is already on the drive by renaming only. `ArchiveEntry.moving_to` is saved first, so an interrupted run is still found by `path_on`
 - `rebuild.rs` — finds folders such as node_modules that can be left out of a copy, only when the person says so
 - `scan.rs` — read-only search for old, rebuildable and duplicate files
 - `protect.rs` — paths that must not be moved
@@ -49,7 +50,7 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `types.rs` — `Ffi*` mirror structs with `#[derive(uniffi::Record)]` and `From` impls in both directions
 - `error.rs` — `FfiTuckError` enum with `#[derive(uniffi::Error)]`, converts from `TuckError`
 - `progress.rs` — `FfiProgress` callback interface (`#[uniffi::export(callback_interface)]`) and `ProgressBridge` that implements core's `Progress` trait
-- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_paths`, `scan_for_space`, `recheck_drive`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_record`, `load_pending`, `cleanup_pending`
+- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_paths`, `scan_for_space`, `recheck_drive`, `plan_tidy`, `tidy_drive`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_record`, `load_pending`, `cleanup_pending`
 
 ### macOS app (TuckApp/)
 
@@ -57,6 +58,7 @@ SwiftUI app (macOS 14.0+, no sandbox) in `TuckApp/`. Uses xcodegen (`project.yml
 
 - `StashModel.swift` — `@Observable` model: drives, queue, destination, moving, putting back, error wording
 - `Cleaner.swift` — the "Free up space" screen's state: scan results, what is ticked, moving to the Bin (never deletes for good, never bins every copy of a duplicate)
+- `CloudDownloads.swift` — asks iCloud for files ahead of the copy and evicts each one after it is copied, within the free space (`Gate` in `transfer.rs` does the same for the copy threads)
 - `ProgressReporter.swift` — thread-safe `FfiProgress` implementation
 - Views: `RootView` (tabs, light/dark), `AddView` (drop panel, queue, destination), `CheckView` (keep or delete, done), `MovingView`, `CleanView` (free up space), `DriveView`, `Style` (colours, buttons)
 - `Demo.swift` — `STASH_SHOTS=<folder>` saves a picture of every screen; `STASH_TRY`/`STASH_DRIVE` also move real files and back. CI uses both.
