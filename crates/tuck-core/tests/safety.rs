@@ -527,3 +527,36 @@ fn tool_folders_are_split_and_unsaved_work_is_kept() {
     put(".t3/worktrees/site/clean/new", b"just written");
     assert!(parts_to_bin(&[trees.join("clean")]).is_err());
 }
+
+#[test]
+fn only_hidden_folders_nobody_uses_can_move() {
+    use tuck_core::protect::protected_reason;
+    use tuck_core::tools::is_leftover;
+    let home = TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
+    let put = |rel: &str, aged: bool| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, vec![1u8; 1_500_000]).unwrap();
+        if aged {
+            filetime::set_file_times(&p, old, old).unwrap();
+        }
+    };
+    put(".oldtool/a", true);
+    put(".mixed/a", true);
+    put(".mixed/b", false);
+    put(".ssh/id", true);
+    put(".old-venv/pyvenv.cfg", true);
+    fs::create_dir(home.join(".empty")).unwrap();
+
+    let r = scan(&ScanOptions { root: home.clone(), home: Some(home.clone()), older_than_days: 1, min_size: 1_000_000 }, None).unwrap();
+    assert_eq!(r.leftover.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [home.join(".oldtool")]);
+    assert!(r.check.iter().any(|i| i.path == home.join(".mixed")));
+    for name in [".mixed", ".ssh", ".old-venv", ".empty"] {
+        assert!(!is_leftover(&home.join(name), &home), "{name}");
+        assert!(protected_reason(&home.join(name), Some(&home)).is_some(), "{name}");
+    }
+    assert!(protected_reason(&home.join(".oldtool"), Some(&home)).is_none());
+    assert!(protected_reason(&home.join(".oldtool/a"), Some(&home)).is_some(), "only as a whole");
+}

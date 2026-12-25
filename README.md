@@ -67,7 +67,13 @@ It follows your Mac's light or dark mode.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/clean-dark.png"><img src="docs/images/clean-light.png" alt="The Free up space screen, listing big things to clear or move" width="560"></picture></p>
 
-Open **Free up space** and Stash looks for old files, duplicates and leftovers from coding tools. Tick what you want, then move it to your drive or to the Bin. Nothing is deleted for good, and one copy of a duplicate always stays. It also splits up big hidden folders, so you can clear one AI model, one app's cache or one old copy a coding agent made. Copies with work that isn't saved in git stay locked.
+Open **Free up space** and Stash sorts what it finds into three:
+
+- **Can delete:** duplicates, leftovers from coding tools, app caches, single AI models, and old project copies made by coding agents
+- **Can move:** files you haven't used in 6 months, and hidden folders from tools you've stopped using
+- **Leave alone:** anything an app or macOS still needs, and project copies with work that isn't saved in git
+
+Tick what you want. Nothing is deleted for good, only moved to the Bin, and one copy of a duplicate always stays.
 
 The [command line version](docs/COMMAND_LINE.md) has it too, as `tuck scan`.
 

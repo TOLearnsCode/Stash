@@ -110,12 +110,16 @@ enum Demo {
                         found(".t3/worktrees/site/fix-login", 1.4, "Project copy made for an AI agent. Everything in it is saved in git", name: "site / fix-login"),
                         found(".t3/worktrees/site/new-menu", 1.3, "Has changes that aren't saved in git", bin: false, name: "site / new-menu"),
                     ],
+                    leftover: [found(".oldtool", 1.9, "Hidden folder of a tool you haven't used in months. May hold logins")],
                     check: [found("Library/Developer/CoreSimulator", 14.8, "iPhone simulators. Remove unused ones in Xcode", bin: false)],
                     duplicates: [FfiDuplicates(sizeBytes: 1_100_000_000, paths: ["\(home)/Downloads/Lecture.mov", "\(home)/Desktop/Lecture.mov"])],
                     unreadable: 0)
                 model.cleaner.ticked = ["\(home)/Movies/Drone clips", "\(home)/Downloads/Lecture.mov"]
+                model.cleaner.tab = .delete
                 set(.clean)
             }),
+            ("cleanmove", { model.cleaner.tab = .move }),
+            ("cleanleave", { model.cleaner.tab = .leave }),
         ]
         for mode in ["light", "dark"] {
             UserDefaults.standard.set(mode, forKey: "appearance")

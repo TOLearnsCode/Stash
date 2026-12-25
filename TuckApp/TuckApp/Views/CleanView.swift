@@ -80,28 +80,11 @@ struct CleanView: View {
                         Button("Open Bin") { cleaner.openBin() }.buttonStyle(.smallQuiet)
                     }
                 }
-                Section(title: "Safe to clear", about: "Tools make these again when they need them.", items: found.rebuildable) { item in
-                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: item.canBin)
-                }
-                Section(title: "Your call", about: "Fine to clear if you don't need them any more.", items: found.choose) { item in
-                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: true, locked: !item.canBin, why: item.note)
-                }
-                Section(title: "Not used in a while", about: "Untouched for at least 6 months. Good to move to your drive.", items: found.old) { item in
-                    FoundRow(path: item.path, size: item.sizeBytes, detail: "Untouched for \(age(item.idleDays))", canTick: true)
-                }
-                Section(title: "Duplicates", about: "The same file more than once. One copy always stays.", items: found.duplicates) { group in
-                    VStack(spacing: 0) {
-                        ForEach(group.paths, id: \.self) { path in
-                            FoundRow(path: path, size: group.sizeBytes, detail: Places.name(of: (path as NSString).deletingLastPathComponent),
-                                     canTick: true, locked: cleaner.isLastCopy(path, in: group))
-                        }
-                    }
-                }
-                Section(title: "Big, but check first", about: "Stash leaves these alone. The notes say where to clear them.", items: found.check) { item in
-                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: false)
-                }
-                if found.old.isEmpty && found.rebuildable.isEmpty && found.choose.isEmpty && found.duplicates.isEmpty && found.check.isEmpty {
-                    Text("Nothing over 50 MB stood out.").font(.system(size: 14)).foregroundStyle(Color.quiet)
+                tabs
+                switch cleaner.tab {
+                case .delete: deletable(found)
+                case .move: movable(found)
+                case .leave: fixed(found)
                 }
                 if found.unreadable > 0 {
                     Text("macOS kept \(found.unreadable.formatted()) places private, so they aren't counted. To include them, give Stash Full Disk Access in System Settings, Privacy & Security.")
@@ -109,20 +92,91 @@ struct CleanView: View {
                 }
             }
         } footer: {
-            if !cleaner.ticked.isEmpty {
+            if !cleaner.chosen.isEmpty {
                 HStack(spacing: 10) {
                     Text("\(formatBytes(cleaner.chosenSize)) ticked").font(.system(size: 14, weight: .medium)).monospacedDigit()
                     Spacer()
-                    Button(cleaner.isBinning ? "Moving" : "Move to Bin") { confirming = true }
-                        .buttonStyle(.quiet)
-                        .disabled(cleaner.isBinning)
-                    Button("Move to my drive") { model.moveTicked() }
-                        .buttonStyle(MainButtonStyle())
-                        .disabled(!cleaner.canMove || cleaner.isBinning)
-                        .help(cleaner.canMove ? "" : "Untick the things in Safe to clear and Your call. They can go to the Bin, but not to a drive.")
+                    if cleaner.tab == .move {
+                        Button(cleaner.isBinning ? "Moving" : "Move to Bin") { confirming = true }.buttonStyle(.quiet)
+                        Button("Move to my drive") { model.moveTicked() }.buttonStyle(MainButtonStyle())
+                    } else {
+                        Button(cleaner.isBinning ? "Moving" : "Move to Bin") { confirming = true }.buttonStyle(MainButtonStyle())
+                    }
+                }
+                .disabled(cleaner.isBinning)
+            }
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 8) {
+            tab(.delete, "Can delete")
+            tab(.move, "Can move")
+            tab(.leave, "Leave alone")
+        }
+    }
+
+    private func tab(_ tab: Cleaner.Tab, _ title: String) -> some View {
+        let selected = cleaner.tab == tab
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button { cleaner.tab = tab } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(formatBytes(cleaner.total(tab))).font(.system(size: 18, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(Color.ink)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.selected : Color.page, in: shape)
+            .overlay(shape.strokeBorder(selected ? Color.pine : Color.hairline, lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private func deletable(_ found: FfiScan) -> some View {
+        let choose = found.choose.filter(\.canBin)
+        Section(title: "Comes back by itself", about: "Tools make or download these again when they need them.", items: found.rebuildable) { item in
+            FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: true)
+        }
+        Section(title: "If you don't need them", about: "Fine to delete, but have a look first.", items: choose) { item in
+            FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: true)
+        }
+        Section(title: "Duplicates", about: "The same file more than once. One copy always stays.", items: found.duplicates) { group in
+            VStack(spacing: 0) {
+                ForEach(group.paths, id: \.self) { path in
+                    FoundRow(path: path, size: group.sizeBytes, detail: Places.name(of: (path as NSString).deletingLastPathComponent),
+                             canTick: true, locked: cleaner.isLastCopy(path, in: group))
                 }
             }
         }
+        if found.rebuildable.isEmpty && choose.isEmpty && found.duplicates.isEmpty { nothing }
+    }
+
+    @ViewBuilder private func movable(_ found: FfiScan) -> some View {
+        Section(title: "Not used in a while", about: "Untouched for at least 6 months.", items: found.old) { item in
+            FoundRow(path: item.path, size: item.sizeBytes, detail: "Untouched for \(age(item.idleDays))", canTick: true)
+        }
+        Section(title: "Left behind by tools", about: "If you use the tool again, put its folder back first.", items: found.leftover) { item in
+            FoundRow(path: item.path, size: item.sizeBytes, detail: item.note, canTick: true)
+        }
+        if found.old.isEmpty && found.leftover.isEmpty { nothing }
+    }
+
+    @ViewBuilder private func fixed(_ found: FfiScan) -> some View {
+        let locked = found.choose.filter { !$0.canBin }
+        Section(title: "Has unsaved work, or macOS needs it", about: "Save or finish the work, then look again.", items: locked) { item in
+            FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: false)
+        }
+        Section(title: "Apps and tools need these", about: "The notes say where to clear them, if you can.", items: found.check) { item in
+            FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: false)
+        }
+        if locked.isEmpty && found.check.isEmpty { nothing }
+    }
+
+    private var nothing: some View {
+        Text("Nothing over 50 MB here.").font(.system(size: 14)).foregroundStyle(Color.quiet)
     }
 
     private func age(_ days: UInt64) -> String {
@@ -163,9 +217,8 @@ private struct FoundRow: View {
     let size: UInt64
     let detail: String
     let canTick: Bool
-    /// Can't be ticked right now: the last copy of a duplicate, or unsaved work.
+    /// The last copy of a duplicate.
     var locked = false
-    var why = "One copy always stays"
 
     private var name: String { (path as NSString).lastPathComponent }
 
@@ -185,12 +238,12 @@ private struct FoundRow: View {
                 .opacity(locked ? 0.4 : 1)
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(ticked ? .isSelected : [])
-                .help(locked ? why : "")
-                .accessibilityHint(locked ? why : "")
+                .help(locked ? "One copy always stays" : "")
+                .accessibilityHint(locked ? "One copy always stays" : "")
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                Text(locked && why != detail ? "\(detail). This copy stays" : detail).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
+                Text(locked ? "\(detail). This copy stays" : detail).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
             }
             Spacer()
             Text(formatBytes(size)).font(.system(size: 13)).foregroundStyle(Color.quiet).monospacedDigit()

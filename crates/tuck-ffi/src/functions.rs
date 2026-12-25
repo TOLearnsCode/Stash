@@ -54,6 +54,7 @@ pub fn scan_for_space(root: Option<String>, older_than_days: u64, min_size: u64,
         old: list(report.old),
         rebuildable: list(report.rebuildable),
         choose: list(report.choose),
+        leftover: list(report.leftover),
         check: list(report.check),
         duplicates: report
             .duplicates

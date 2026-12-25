@@ -215,6 +215,8 @@ pub struct FfiScan {
     pub rebuildable: Vec<FfiFound>,
     /// Can go, but only the person knows if they still want it.
     pub choose: Vec<FfiFound>,
+    /// Hidden folders of tools that have not been used for months.
+    pub leftover: Vec<FfiFound>,
     pub check: Vec<FfiFound>,
     pub duplicates: Vec<FfiDuplicates>,
     pub unreadable: u64,

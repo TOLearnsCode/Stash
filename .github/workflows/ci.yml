@@ -53,7 +53,7 @@ jobs:
           hdiutil create -size 3g -fs APFS -volname StashTry -attach try.dmg
           (sleep 240; pkill -x Stash) &
           STASH_SHOTS=$PWD/shots STASH_TRY=$HOME/Desktop/stash-try STASH_DRIVE=StashTry $APP/Contents/MacOS/Stash
-          test "$(ls shots | wc -l)" -eq 28
+          test "$(ls shots | wc -l)" -eq 32
           cd shots
           for f in *.jpg; do sips -Z 700 "$f" --out small.jpg >/dev/null; echo "IMAGE-START $f"; base64 -i small.jpg | fold -w 4000; echo IMAGE-END; done
           rm small.jpg

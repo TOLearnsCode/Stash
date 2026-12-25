@@ -137,6 +137,47 @@ fn is_listed_worktree(path: &Path) -> bool {
     path.to_string_lossy().contains("/worktrees/") && is_worktree(path)
 }
 
+// --- Leftovers ---
+
+/// Hidden folders that hold keys, settings or programs other things rely on,
+/// however long ago they were last touched.
+const ESSENTIAL: &[&str] = &[
+    ".Trash", ".ssh", ".gnupg", ".config", ".local", ".aws", ".azure", ".kube", ".docker", ".cache", ".cups", ".zsh_sessions",
+    ".oh-my-zsh", ".cargo", ".rustup", ".bun", ".nvm", ".pyenv", ".rbenv", ".volta", ".deno", ".sdkman", ".gradle", ".m2", ".npm",
+    ".swiftpm", ".git", ".password-store", ".1password", ".android",
+];
+
+/// How long a tool has to go unused before its folder counts as left behind.
+pub const LEFTOVER_DAYS: u64 = 90;
+
+/// A hidden folder in the home folder whose tool has not touched it for
+/// months. Nothing is looking for it, so it can move to a drive. If any part
+/// can't be read, or is recent, the answer is no.
+pub fn is_leftover(path: &Path, home: &Path) -> bool {
+    let name = file_name(path);
+    // Python environments have their own place written into them.
+    if path.parent() != Some(home) || !name.starts_with('.') || ESSENTIAL.contains(&name.as_str()) || path.join("pyvenv.cfg").exists() {
+        return false;
+    }
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let limit = std::time::Duration::from_secs(LEFTOVER_DAYS * 86_400);
+    let is_old = |t: std::io::Result<std::time::SystemTime>| t.is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= limit));
+    let mut files = 0;
+    for entry in walkdir::WalkDir::new(path) {
+        let Some(meta) = entry.ok().and_then(|e| e.metadata().ok()) else { return false };
+        if meta.is_file() {
+            files += 1;
+            // `created` is left out: updating macOS or moving to a new Mac resets it.
+            if !is_old(meta.modified()) || !is_old(meta.accessed()) {
+                return false;
+            }
+        }
+    }
+    files > 0
+}
+
 // --- Everything together ---
 
 /// The parts of a tool's folder worth choosing between. Empty if it is best

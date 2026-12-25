@@ -48,6 +48,8 @@ pub struct ScanReport {
     pub rebuildable: Vec<Item>,
     /// Can go, but only the person knows if they still want it.
     pub choose: Vec<Item>,
+    /// Hidden folders of tools that have not been used for months. Can move.
+    pub leftover: Vec<Item>,
     /// Large, but needs a decision or has to be handled inside an app.
     pub check: Vec<Item>,
     pub duplicates: Vec<DuplicateGroup>,
@@ -345,7 +347,13 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
             let name = entry.file_name().to_string_lossy().into_owned();
             let known = HOME_SPOTS.iter().any(|(spot, ..)| spot.split('/').next() == Some(name.as_str()));
             if name.starts_with('.') && !known && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let before = s.report.check.len();
                 s.look_at(&entry.path(), false, tools::describe(&entry.path()));
+                if s.report.check.len() > before && tools::is_leftover(&entry.path(), &root) {
+                    let item = s.report.check.pop().expect("just added");
+                    let note = "Hidden folder of a tool you haven't used in months. May hold logins".to_string();
+                    s.report.leftover.push(Item { note, can_bin: true, ..item });
+                }
             }
         }
     }
@@ -382,7 +390,7 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
         .map(|((size, _), mut paths)| { paths.sort(); DuplicateGroup { size, paths } })
         .collect();
 
-    for list in [&mut report.old, &mut report.rebuildable, &mut report.choose, &mut report.check] {
+    for list in [&mut report.old, &mut report.rebuildable, &mut report.choose, &mut report.leftover, &mut report.check] {
         list.sort_by(|a, b| b.size.cmp(&a.size).then(a.path.cmp(&b.path)));
     }
     report.duplicates.sort_by_key(|g| std::cmp::Reverse(g.size * (g.paths.len() as u64 - 1)));

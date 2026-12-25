@@ -35,7 +35,8 @@ pub fn run(path: Option<&str>, days: u64, min_mb: u64, top: usize) -> Result<(),
     section("Old, good to move to your drive", &r.old, top);
     section("Can be rebuilt or downloaded again", &r.rebuildable, top);
     section("Your call: clear them if you don't need them", &r.choose, top);
-    section("Big, but check first", &r.check, top);
+    section("Left behind by tools you stopped using, can move", &r.leftover, top);
+    section("Best left alone", &r.check, top);
     if !r.duplicates.is_empty() {
         println!("\n{}", "Exact duplicates".bold());
         for g in r.duplicates.iter().take(top) {
@@ -45,7 +46,7 @@ pub fn run(path: Option<&str>, days: u64, min_mb: u64, top: usize) -> Result<(),
             }
         }
     }
-    if r.old.is_empty() && r.rebuildable.is_empty() && r.choose.is_empty() && r.check.is_empty() && r.duplicates.is_empty() {
+    if r.old.is_empty() && r.rebuildable.is_empty() && r.choose.is_empty() && r.leftover.is_empty() && r.check.is_empty() && r.duplicates.is_empty() {
         println!("Nothing over {min_mb} MB stood out.");
     }
     if r.unreadable > 0 {

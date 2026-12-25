@@ -7,6 +7,9 @@ import SwiftUI
 final class Cleaner {
     var found: FfiScan?
     var ticked: Set<String> = []
+    enum Tab: CaseIterable { case delete, move, leave }
+    /// Only what is ticked on the tab in view is acted on.
+    var tab = Tab.delete
     var progress: ProgressReporter?
     var problem: Problem?
     /// Shown after something went to the Bin.
@@ -41,23 +44,42 @@ final class Cleaner {
 
     // MARK: Ticking
 
-    /// Ticked things, without anything that sits inside another ticked folder.
+    /// What can be ticked on a tab.
+    private func paths(on tab: Tab) -> [String] {
+        guard let found else { return [] }
+        switch tab {
+        case .delete: return (found.rebuildable + found.choose).filter(\.canBin).map(\.path) + found.duplicates.flatMap(\.paths)
+        case .move: return (found.old + found.leftover).map(\.path)
+        case .leave: return []
+        }
+    }
+
+    /// Ticked things on this tab, without anything that sits inside another
+    /// ticked folder.
     var chosen: [String] {
-        ticked.filter { path in !ticked.contains { path != $0 && path.hasPrefix($0 + "/") } }.sorted()
+        let here = ticked.intersection(paths(on: tab))
+        return here.filter { path in !here.contains { path != $0 && path.hasPrefix($0 + "/") } }.sorted()
+    }
+
+    func total(_ tab: Tab) -> UInt64 {
+        guard let found else { return 0 }
+        func sum(_ items: [FfiFound]) -> UInt64 { items.reduce(0) { $0 + $1.sizeBytes } }
+        switch tab {
+        case .delete:
+            // One copy of each duplicate stays.
+            return sum((found.rebuildable + found.choose).filter(\.canBin))
+                + found.duplicates.reduce(0) { $0 + $1.sizeBytes * UInt64($1.paths.count - 1) }
+        case .move: return sum(found.old + found.leftover)
+        case .leave: return sum(found.choose.filter { !$0.canBin } + found.check)
+        }
     }
 
     var chosenSize: UInt64 {
         guard let found else { return 0 }
         var sizes: [String: UInt64] = [:]
-        for item in found.old + found.rebuildable + found.choose { sizes[item.path] = item.sizeBytes }
+        for item in found.old + found.rebuildable + found.choose + found.leftover { sizes[item.path] = item.sizeBytes }
         for group in found.duplicates { for path in group.paths where sizes[path] == nil { sizes[path] = group.sizeBytes } }
         return chosen.reduce(0) { $0 + (sizes[$1] ?? 0) }
-    }
-
-    /// Things a tool makes again are not worth carrying to a drive.
-    var canMove: Bool {
-        let stays = Set((found?.rebuildable ?? []).map(\.path) + (found?.choose ?? []).map(\.path))
-        return !ticked.isEmpty && ticked.isDisjoint(with: stays)
     }
 
     /// One copy always has to stay unticked.
@@ -75,7 +97,7 @@ final class Cleaner {
     private func fileWithNoCopyLeft() -> String? {
         let going = chosen
         func goes(_ path: String) -> Bool { going.contains { path == $0 || path.hasPrefix($0 + "/") } }
-        for group in found?.duplicates ?? [] where group.paths.contains(where: ticked.contains) {
+        for group in found?.duplicates ?? [] where group.paths.contains(where: going.contains) {
             // A copy only counts if it is still there and still the same size.
             let safe = group.paths.contains { path in
                 let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? UInt64
@@ -140,6 +162,7 @@ final class Cleaner {
         now.old.removeAll { gone($0.path) }
         now.rebuildable.removeAll { gone($0.path) }
         now.choose.removeAll { gone($0.path) }
+        now.leftover.removeAll { gone($0.path) }
         now.duplicates = now.duplicates.compactMap { group in
             let rest = group.paths.filter { !gone($0) }
             return rest.count > 1 ? FfiDuplicates(sizeBytes: group.sizeBytes, paths: rest) : nil

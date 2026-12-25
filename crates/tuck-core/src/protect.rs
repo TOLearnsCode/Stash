@@ -41,8 +41,8 @@ pub fn protected_reason(path: &Path, home: Option<&Path>) -> Option<String> {
     if first == "Library" {
         return Some("apps and macOS keep their settings and data there".into());
     }
-    if first.starts_with('.') {
-        return Some("it is a hidden settings folder that tools rely on".into());
+    if first.starts_with('.') && !crate::tools::is_leftover(path, home) {
+        return Some("it is a hidden folder that a tool may still be using".into());
     }
     if rel.components().count() == 1 && HOME_FOLDERS.contains(&first) {
         return Some("macOS expects this folder. Move the folders inside it instead".into());

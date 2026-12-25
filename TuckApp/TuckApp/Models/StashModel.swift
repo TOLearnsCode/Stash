@@ -192,7 +192,7 @@ final class StashModel {
     /// Takes what is ticked on the "Free up space" screen to the move list.
     func moveTicked() {
         let paths = cleaner.chosen
-        cleaner.ticked = []
+        cleaner.ticked.subtract(paths)
         add(paths.map { URL(fileURLWithPath: $0) })
     }
 
