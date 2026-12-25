@@ -72,7 +72,7 @@ jobs:
             **What it does**
             - Moves files to an external drive, checks every copy, and puts them back when you need them
             - Sorts them by type, and groups files whose names start the same
-            - Finds what's filling your Mac: old files, duplicates and leftovers from coding tools
+            - Shows what's filling your Mac, sorted into what you can delete, what you can move and what to leave alone
             - Tidies what's already on the drive, and checks that it's still fine
             - Handles files that are only in iCloud, even on a nearly full Mac
 

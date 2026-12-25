@@ -65,7 +65,7 @@ It follows your Mac's light or dark mode.
 
 ## Finding what's filling up your Mac
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/clean-dark.png"><img src="docs/images/clean-light.png" alt="The Free up space screen, listing big things to clear or move" width="560"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/clean-dark.png"><img src="docs/images/clean-light.png" alt="The Free up space screen, with Can delete, Can move and Leave alone" width="560"></picture></p>
 
 Open **Free up space** and Stash sorts what it finds into three:
 
