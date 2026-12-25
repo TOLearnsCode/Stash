@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{IoContext, TuckError, TuckResult};
 use crate::progress::Progress;
 use crate::protect::protected_reason;
+use crate::tools;
 use crate::transfer::{hash_uncached, run_parallel};
 
 #[derive(Debug, Clone)]
@@ -22,11 +23,13 @@ pub struct ScanOptions {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub path: PathBuf,
+    /// What to call it, if the file name says too little.
+    pub name: Option<String>,
     /// Space used on disk, which is less than the file size for cloud-only files.
     pub size: u64,
     /// Days since anything inside was changed or opened, as far as is known.
     pub idle_days: u64,
-    pub note: &'static str,
+    pub note: String,
     /// False for things that have to be cleared inside an app or tool.
     pub can_bin: bool,
 }
@@ -43,6 +46,8 @@ pub struct ScanReport {
     pub old: Vec<Item>,
     /// Can be downloaded or built again.
     pub rebuildable: Vec<Item>,
+    /// Can go, but only the person knows if they still want it.
+    pub choose: Vec<Item>,
     /// Large, but needs a decision or has to be handled inside an app.
     pub check: Vec<Item>,
     pub duplicates: Vec<DuplicateGroup>,
@@ -50,37 +55,30 @@ pub struct ScanReport {
     pub unreadable: usize,
 }
 
-enum Spot {
-    /// Can be downloaded or built again, and is safe to put in the Bin whole.
-    Rebuildable,
-    /// Same, but best cleared by the app or tool itself.
-    ClearElsewhere,
-    Check,
-}
-use Spot::*;
-
-/// Known places in the home folder.
-const HOME_SPOTS: &[(&str, Spot, &str)] = &[
-    (".Trash", ClearElsewhere, "Bin. Empty it in Finder"),
-    ("Library/Caches", ClearElsewhere, "app caches. Clear them inside each app"),
-    ("Library/Developer/Xcode/DerivedData", Rebuildable, "Xcode build files. Quit Xcode first"),
-    ("Library/Developer/Xcode/iOS DeviceSupport", Rebuildable, "Xcode re-creates this when a device connects"),
-    (".npm", Rebuildable, "npm download cache"),
-    (".cache", ClearElsewhere, "tool caches. Can include AI models you downloaded"),
-    (".cargo/registry", Rebuildable, "Rust download cache"),
-    (".gradle/caches", Rebuildable, "Gradle cache"),
-    ("Library/Developer/Xcode/Archives", Check, "Xcode archives. Keep any for apps you have released"),
-    ("Library/Developer/CoreSimulator", Check, "iPhone simulators. Remove unused ones in Xcode"),
-    ("Library/Application Support/MobileSync/Backup", Check, "iPhone/iPad backups. May be your only backup. Manage in Finder"),
-    ("Library/Messages/Attachments", Check, "message attachments. Delete inside Messages only"),
-    ("Library/Containers/com.docker.docker", Check, "Docker data. Clean up inside Docker"),
-    (".ollama/models", Check, "local AI models. Remove with: ollama rm <name>"),
+/// Known places in the home folder. True if it can go to the Bin whole,
+/// because a tool downloads or builds it again.
+const HOME_SPOTS: &[(&str, bool, &str)] = &[
+    (".Trash", false, "Your Bin. Empty it in Finder to get this back"),
+    ("Library/Caches", false, "The rest of your app caches"),
+    ("Library/Developer/Xcode/DerivedData", true, "Xcode build files. Quit Xcode first"),
+    ("Library/Developer/Xcode/iOS DeviceSupport", true, "Xcode makes this again when a device connects"),
+    (".npm", true, "Download cache for npm"),
+    (".cache", false, "The rest of your tool caches"),
+    (".cargo/registry", true, "Download cache for Rust"),
+    (".gradle/caches", true, "Download cache for Gradle"),
+    (".bun/install/cache", true, "Download cache for Bun"),
+    ("Library/Developer/Xcode/Archives", false, "Xcode archives. Keep any for apps you have released"),
+    ("Library/Developer/CoreSimulator", false, "iPhone simulators. Remove unused ones in Xcode"),
+    ("Library/Application Support/MobileSync/Backup", false, "iPhone and iPad backups. May be your only backup. Manage in Finder"),
+    ("Library/Messages/Attachments", false, "Message attachments. Delete inside Messages only"),
+    ("Library/Containers/com.docker.docker", false, "Docker data. Clean up inside Docker"),
+    (".ollama/models", false, "Other files that belong to Ollama"),
 ];
 
 /// Outside the home folder. Xcode keeps downloaded simulators in one of these.
-const SYSTEM_SPOTS: &[(&str, &str)] = &[
-    ("/Library/Developer/CoreSimulator/Images", "iPhone simulators. Delete old ones in Xcode, Settings, Components"),
-    ("/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime", "iPhone simulators. Delete old ones in Xcode, Settings, Components"),
+const SYSTEM_SPOTS: &[&str] = &[
+    "/Library/Developer/CoreSimulator/Images",
+    "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime",
 ];
 
 const PACKAGES: &[&str] = &[
@@ -91,7 +89,7 @@ const PACKAGES: &[&str] = &[
 fn junk_note(dir: &Path, name: &str) -> Option<&'static str> {
     let parent = dir.parent()?;
     match name {
-        "node_modules" if parent.join("package.json").exists() => Some("run npm install to get it back"),
+        "node_modules" if parent.join("package.json").exists() => Some("Run npm install to get it back"),
         "target" if parent.join("Cargo.toml").exists() => Some("Rust build files"),
         ".venv" | "venv"
             if dir.join("pyvenv.cfg").exists()
@@ -99,7 +97,7 @@ fn junk_note(dir: &Path, name: &str) -> Option<&'static str> {
         {
             Some("Python environment. Re-create from requirements")
         }
-        "Pods" if parent.join("Podfile").exists() => Some("run pod install to get it back"),
+        "Pods" if parent.join("Podfile").exists() => Some("Run pod install to get it back"),
         ".next" if parent.join("package.json").exists() => Some("Next.js build files"),
         _ => None,
     }
@@ -145,8 +143,8 @@ impl Scanner<'_> {
         self.now.saturating_sub(newest) / 86_400
     }
 
-    fn item(&self, path: &Path, t: &Subtree, note: &'static str) -> Item {
-        Item { path: path.to_path_buf(), size: t.size, idle_days: self.idle_days(t.newest), note, can_bin: true }
+    fn item(&self, path: &Path, t: &Subtree, note: &str) -> Item {
+        Item { path: path.to_path_buf(), name: None, size: t.size, idle_days: self.idle_days(t.newest), note: note.into(), can_bin: true }
     }
 
     fn is_old(&self, t: &Subtree) -> bool {
@@ -180,16 +178,42 @@ impl Scanner<'_> {
         t
     }
 
-    fn look_at(&mut self, path: &Path, kind: &Spot, note: &'static str) {
+    fn look_at(&mut self, path: &Path, can_bin: bool, note: &str) {
         if !path.is_dir() || self.stopped() {
             return;
         }
-        let t = self.measure(path);
+        // The parts first, then whatever is left over.
+        let mut listed = 0;
+        for part in self.opts.home.as_deref().map(|home| tools::pieces(home, path)).unwrap_or_default() {
+            if let Some(p) = self.progress {
+                p.file(&part.name);
+            }
+            let mut t = self.measure(&part.path);
+            t.size = part.size.unwrap_or(t.size);
+            if t.size < self.opts.min_size {
+                continue;
+            }
+            listed += t.size;
+            // Its packages can still go, even if the copy itself has to stay.
+            if !part.can_bin && part.path.join(".git").exists() {
+                for found in crate::rebuild::find(&part.path).into_iter().filter(|f| f.size_bytes >= self.opts.min_size) {
+                    let (how, name) = (format!("In a project copy. To get it back, {}", found.how), format!("{} / {}", part.name, found.relative_path));
+                    let sub = Subtree { size: found.size_bytes, newest: t.newest, complete: true };
+                    let item = Item { name: Some(name), ..self.item(&part.path.join(&found.relative_path), &sub, &how) };
+                    self.report.rebuildable.push(item);
+                }
+            }
+            let item = Item { name: Some(part.name), can_bin: part.can_bin, ..self.item(&part.path, &t, &part.note) };
+            self.report.choose.push(item);
+        }
+        let mut t = self.measure(path);
+        // Files with several names are only counted once, so this can't be exact.
+        t.size = t.size.saturating_sub(listed);
         if t.size < self.opts.min_size {
             return;
         }
-        let item = Item { can_bin: matches!(kind, Rebuildable), ..self.item(path, &t, note) };
-        if matches!(kind, Check) { self.report.check.push(item) } else { self.report.rebuildable.push(item) }
+        let item = Item { can_bin, ..self.item(path, &t, note) };
+        if can_bin { self.report.rebuildable.push(item) } else { self.report.check.push(item) }
     }
 
     /// Returns the subtree's totals and the old items found inside it. If the
@@ -256,7 +280,7 @@ impl Scanner<'_> {
                 let item = self.item(&path, &sub, "Photos library. Move it by hand, then re-select it in Photos");
                 self.report.check.push(Item { can_bin: false, ..item });
             } else if matches!(ext.as_str(), "dmg" | "pkg") && meta.is_file() && sub.size >= self.opts.min_size {
-                let item = self.item(&path, &sub, "installer. Not needed once the app is installed");
+                let item = self.item(&path, &sub, "Installer. Not needed once the app is installed");
                 self.report.rebuildable.push(item);
             } else if !protected && self.is_old(&sub) {
                 items = vec![self.item(&path, &sub, "")];
@@ -308,18 +332,20 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
     }
     let (_, old) = s.visit(&root);
     if opts.home.as_deref() == Some(root.as_path()) {
-        for (rel, kind, note) in HOME_SPOTS {
-            s.look_at(&root.join(rel), kind, note);
+        for (rel, can_bin, note) in HOME_SPOTS {
+            s.look_at(&root.join(rel), *can_bin, note);
         }
-        for (path, note) in SYSTEM_SPOTS {
-            s.look_at(Path::new(path), &Check, note);
+        for path in SYSTEM_SPOTS {
+            let before = s.report.check.len();
+            s.look_at(Path::new(path), false, "Delete old ones in Xcode, Settings, Components");
+            s.report.check[before..].iter_mut().for_each(|i| i.name = Some("iPhone simulators".into()));
         }
         // Other hidden folders belong to tools, and some are huge.
         for entry in fs::read_dir(&root).io_context(&root)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let known = HOME_SPOTS.iter().any(|(spot, ..)| spot.split('/').next() == Some(name.as_str()));
             if name.starts_with('.') && !known && entry.file_type().is_ok_and(|t| t.is_dir()) {
-                s.look_at(&entry.path(), &Check, "hidden folder. A tool you installed keeps its files here");
+                s.look_at(&entry.path(), false, tools::describe(&entry.path()));
             }
         }
     }
@@ -356,7 +382,7 @@ pub fn scan(opts: &ScanOptions, progress: Option<&dyn Progress>) -> TuckResult<S
         .map(|((size, _), mut paths)| { paths.sort(); DuplicateGroup { size, paths } })
         .collect();
 
-    for list in [&mut report.old, &mut report.rebuildable, &mut report.check] {
+    for list in [&mut report.old, &mut report.rebuildable, &mut report.choose, &mut report.check] {
         list.sort_by(|a, b| b.size.cmp(&a.size).then(a.path.cmp(&b.path)));
     }
     report.duplicates.sort_by_key(|g| std::cmp::Reverse(g.size * (g.paths.len() as u64 - 1)));

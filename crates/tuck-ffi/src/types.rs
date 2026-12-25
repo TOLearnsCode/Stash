@@ -181,6 +181,8 @@ pub struct FfiRebuildable {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiFound {
     pub path: String,
+    /// What to call it, if the file name says too little.
+    pub name: Option<String>,
     pub size_bytes: u64,
     pub idle_days: u64,
     pub note: String,
@@ -191,9 +193,10 @@ impl From<tuck_core::scan::Item> for FfiFound {
     fn from(i: tuck_core::scan::Item) -> Self {
         FfiFound {
             path: i.path.to_string_lossy().into_owned(),
+            name: i.name,
             size_bytes: i.size,
             idle_days: i.idle_days,
-            note: i.note.to_string(),
+            note: i.note,
             can_bin: i.can_bin,
         }
     }
@@ -210,9 +213,18 @@ pub struct FfiDuplicates {
 pub struct FfiScan {
     pub old: Vec<FfiFound>,
     pub rebuildable: Vec<FfiFound>,
+    /// Can go, but only the person knows if they still want it.
+    pub choose: Vec<FfiFound>,
     pub check: Vec<FfiFound>,
     pub duplicates: Vec<FfiDuplicates>,
     pub unreadable: u64,
+}
+
+/// Everything that has to go to the Bin for `path` to be gone.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiBinParts {
+    pub path: String,
+    pub parts: Vec<String>,
 }
 
 // --- Tidying ---

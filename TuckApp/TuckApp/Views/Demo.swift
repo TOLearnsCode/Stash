@@ -96,14 +96,19 @@ enum Demo {
             }),
             ("cleanstart", { set(.clean) }),
             ("clean", {
-                func found(_ path: String, _ gigabytes: Double, _ note: String = "", days: UInt64 = 0, bin: Bool = true) -> FfiFound {
-                    FfiFound(path: "\(home)/\(path)", sizeBytes: UInt64(gigabytes * 1e9), idleDays: days, note: note, canBin: bin)
+                func found(_ path: String, _ gigabytes: Double, _ note: String = "", days: UInt64 = 0, bin: Bool = true, name: String? = nil) -> FfiFound {
+                    FfiFound(path: "\(home)/\(path)", name: name, sizeBytes: UInt64(gigabytes * 1e9), idleDays: days, note: note, canBin: bin)
                 }
                 model.cleaner.found = FfiScan(
                     old: [found("Movies/Drone clips", 7.5, days: 420), found("Documents/Year 1 notes", 4.2, days: 250)],
                     rebuildable: [
                         found("Library/Developer/Xcode/DerivedData", 6.1, "Xcode build files. Quit Xcode first"),
-                        found("Documents/Web project/node_modules", 0.3, "run npm install to get it back"),
+                        found("Documents/Web project/node_modules", 0.3, "Run npm install to get it back"),
+                    ],
+                    choose: [
+                        found(".ollama/models/manifests/library/llama3.2/3b", 2, "AI model for Ollama. You can download it again, unless you made it yourself", name: "llama3.2:3b"),
+                        found(".t3/worktrees/site/fix-login", 1.4, "Project copy made for an AI agent. Everything in it is saved in git", name: "site / fix-login"),
+                        found(".t3/worktrees/site/new-menu", 1.3, "Has changes that aren't saved in git", bin: false, name: "site / new-menu"),
                     ],
                     check: [found("Library/Developer/CoreSimulator", 14.8, "iPhone simulators. Remove unused ones in Xcode", bin: false)],
                     duplicates: [FfiDuplicates(sizeBytes: 1_100_000_000, paths: ["\(home)/Downloads/Lecture.mov", "\(home)/Desktop/Lecture.mov"])],

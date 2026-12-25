@@ -49,15 +49,15 @@ final class Cleaner {
     var chosenSize: UInt64 {
         guard let found else { return 0 }
         var sizes: [String: UInt64] = [:]
-        for item in found.old + found.rebuildable { sizes[item.path] = item.sizeBytes }
+        for item in found.old + found.rebuildable + found.choose { sizes[item.path] = item.sizeBytes }
         for group in found.duplicates { for path in group.paths where sizes[path] == nil { sizes[path] = group.sizeBytes } }
         return chosen.reduce(0) { $0 + (sizes[$1] ?? 0) }
     }
 
     /// Things a tool makes again are not worth carrying to a drive.
     var canMove: Bool {
-        let rebuildable = Set(found?.rebuildable.map(\.path) ?? [])
-        return !ticked.isEmpty && ticked.isDisjoint(with: rebuildable)
+        let stays = Set((found?.rebuildable ?? []).map(\.path) + (found?.choose ?? []).map(\.path))
+        return !ticked.isEmpty && ticked.isDisjoint(with: stays)
     }
 
     /// One copy always has to stay unticked.
@@ -98,12 +98,26 @@ final class Cleaner {
         isBinning = true
         Task.detached(priority: .userInitiated) {
             var stuck: [String] = []
-            for path in paths {
-                do {
-                    try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
-                } catch {
-                    stuck.append(path)
+            do {
+                // An AI model is several files, some of them shared.
+                for item in try partsToBin(paths: paths) {
+                    do {
+                        for part in item.parts {
+                            try FileManager.default.trashItem(at: URL(fileURLWithPath: part), resultingItemURL: nil)
+                        }
+                    } catch {
+                        stuck.append(item.path)
+                    }
                 }
+            } catch {
+                var why = error.localizedDescription
+                if case let FfiTuckError.Other(message) = error { why = message }
+                let text = why
+                await MainActor.run {
+                    self.isBinning = false
+                    self.problem = Problem(title: "Nothing Was Moved", message: text)
+                }
+                return
             }
             let left = stuck
             await MainActor.run {
@@ -125,6 +139,7 @@ final class Cleaner {
         func gone(_ path: String) -> Bool { paths.contains { path == $0 || path.hasPrefix($0 + "/") } }
         now.old.removeAll { gone($0.path) }
         now.rebuildable.removeAll { gone($0.path) }
+        now.choose.removeAll { gone($0.path) }
         now.duplicates = now.duplicates.compactMap { group in
             let rest = group.paths.filter { !gone($0) }
             return rest.count > 1 ? FfiDuplicates(sizeBytes: group.sizeBytes, paths: rest) : nil

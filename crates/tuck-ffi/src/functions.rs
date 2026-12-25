@@ -9,7 +9,7 @@ use tuck_core::restore;
 
 use crate::error::FfiTuckError;
 use crate::progress::{FfiProgress, ProgressBridge};
-use crate::types::{FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiDamaged, FfiDriveRecord, FfiDuplicates, FfiPastEntry, FfiPendingOperation, FfiRebuildable, FfiScan, FfiTidyMove};
+use crate::types::{FfiBinParts, FfiAddPlan, FfiArchiveEntry, FfiDriveInfo, FfiDamaged, FfiDriveRecord, FfiDuplicates, FfiPastEntry, FfiPendingOperation, FfiRebuildable, FfiScan, FfiTidyMove};
 
 #[uniffi::export]
 pub fn list_drives() -> Result<Vec<FfiDriveInfo>, FfiTuckError> {
@@ -53,6 +53,7 @@ pub fn scan_for_space(root: Option<String>, older_than_days: u64, min_size: u64,
     Ok(FfiScan {
         old: list(report.old),
         rebuildable: list(report.rebuildable),
+        choose: list(report.choose),
         check: list(report.check),
         duplicates: report
             .duplicates
@@ -239,4 +240,16 @@ pub fn tidy_drive(drive: FfiDriveInfo) -> Result<Vec<String>, FfiTuckError> {
 #[uniffi::export]
 pub fn room_for_downloads(path: String) -> u64 {
     drive::room_for_downloads(Path::new(&path))
+}
+
+/// Works out everything that has to go to the Bin for these to be gone.
+/// Fails, before anything has moved, if one has unsaved work in it.
+#[uniffi::export]
+pub fn parts_to_bin(paths: Vec<String>) -> Result<Vec<FfiBinParts>, FfiTuckError> {
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    Ok(tuck_core::tools::parts_to_bin(&paths)?
+        .into_iter()
+        .map(|(path, parts)| FfiBinParts { path: text(path), parts: parts.into_iter().map(text).collect() })
+        .collect())
 }

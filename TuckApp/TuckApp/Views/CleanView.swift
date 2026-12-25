@@ -81,7 +81,10 @@ struct CleanView: View {
                     }
                 }
                 Section(title: "Safe to clear", about: "Tools make these again when they need them.", items: found.rebuildable) { item in
-                    FoundRow(path: item.path, size: item.sizeBytes, detail: sentence(item.note), canTick: item.canBin)
+                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: item.canBin)
+                }
+                Section(title: "Your call", about: "Fine to clear if you don't need them any more.", items: found.choose) { item in
+                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: true, locked: !item.canBin, why: item.note)
                 }
                 Section(title: "Not used in a while", about: "Untouched for at least 6 months. Good to move to your drive.", items: found.old) { item in
                     FoundRow(path: item.path, size: item.sizeBytes, detail: "Untouched for \(age(item.idleDays))", canTick: true)
@@ -94,10 +97,10 @@ struct CleanView: View {
                         }
                     }
                 }
-                Section(title: "Big, but check first", about: "Clear these in the app they belong to.", items: found.check) { item in
-                    FoundRow(path: item.path, size: item.sizeBytes, detail: sentence(item.note), canTick: false)
+                Section(title: "Big, but check first", about: "Stash leaves these alone. The notes say where to clear them.", items: found.check) { item in
+                    FoundRow(path: item.path, label: item.name, size: item.sizeBytes, detail: item.note, canTick: false)
                 }
-                if found.old.isEmpty && found.rebuildable.isEmpty && found.duplicates.isEmpty && found.check.isEmpty {
+                if found.old.isEmpty && found.rebuildable.isEmpty && found.choose.isEmpty && found.duplicates.isEmpty && found.check.isEmpty {
                     Text("Nothing over 50 MB stood out.").font(.system(size: 14)).foregroundStyle(Color.quiet)
                 }
                 if found.unreadable > 0 {
@@ -116,13 +119,11 @@ struct CleanView: View {
                     Button("Move to my drive") { model.moveTicked() }
                         .buttonStyle(MainButtonStyle())
                         .disabled(!cleaner.canMove || cleaner.isBinning)
-                        .help(cleaner.canMove ? "" : "Untick the things in Safe to clear. They aren't worth moving.")
+                        .help(cleaner.canMove ? "" : "Untick the things in Safe to clear and Your call. They can go to the Bin, but not to a drive.")
                 }
             }
         }
     }
-
-    private func sentence(_ note: String) -> String { note.prefix(1).uppercased() + note.dropFirst() }
 
     private func age(_ days: UInt64) -> String {
         days >= 730 ? "\(days / 365) years" : days >= 365 ? "over a year" : "\(days / 30) months"
@@ -158,11 +159,13 @@ private struct Section<Item, Row: View>: View {
 private struct FoundRow: View {
     @Environment(StashModel.self) private var model
     let path: String
+    var label: String?
     let size: UInt64
     let detail: String
     let canTick: Bool
-    /// The last copy of a duplicate.
+    /// Can't be ticked right now: the last copy of a duplicate, or unsaved work.
     var locked = false
+    var why = "One copy always stays"
 
     private var name: String { (path as NSString).lastPathComponent }
 
@@ -180,13 +183,14 @@ private struct FoundRow: View {
                 .buttonStyle(.plain)
                 .disabled(locked)
                 .opacity(locked ? 0.4 : 1)
-                .accessibilityLabel(name)
+                .accessibilityLabel(title)
                 .accessibilityAddTraits(ticked ? .isSelected : [])
-                .help(locked ? "One copy always stays" : "")
+                .help(locked ? why : "")
+                .accessibilityHint(locked ? why : "")
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                Text(locked ? "\(detail). This copy stays" : detail).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
+                Text(locked && why != detail ? "\(detail). This copy stays" : detail).font(.system(size: 12)).foregroundStyle(Color.quiet).lineLimit(2)
             }
             Spacer()
             Text(formatBytes(size)).font(.system(size: 13)).foregroundStyle(Color.quiet).monospacedDigit()
@@ -210,7 +214,14 @@ private struct FoundRow: View {
 
     /// "node_modules" alone says nothing, so name the project too.
     private var title: String {
+        if let label { return appName(label) ?? label }
         let parent = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
         return ["node_modules", ".next", "target", "Pods", ".venv", "venv"].contains(name) ? "\(parent) / \(name)" : name
+    }
+
+    /// Caches are named after an app's internal id, such as com.spotify.client.
+    private func appName(_ id: String) -> String? {
+        guard path.contains("/Library/Caches/"), let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        return app.deletingPathExtension().lastPathComponent
     }
 }

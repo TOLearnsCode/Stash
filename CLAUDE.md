@@ -36,6 +36,7 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `tidy.rs` — sorts what is already on the drive by renaming only. `ArchiveEntry.moving_to` is saved first, so an interrupted run is still found by `path_on`
 - `rebuild.rs` — finds folders such as node_modules that can be left out of a copy, only when the person says so
 - `scan.rs` — read-only search for old, rebuildable and duplicate files
+- `tools.rs` — splits big tool folders (Ollama, caches, agent worktrees) into parts for the scan. `parts_to_bin` rechecks for unsaved work and shared model files right before anything goes to the Bin
 - `protect.rs` — paths that must not be moved
 - `copy.rs` — folder size and removal
 - `pending.rs` — `PendingOperation` marker written to `.tuck-pending.json` before copy starts, cleared on success. If interrupted, the next command detects it and prompts cleanup. Handles both add (removes partial on drive) and restore (removes partial local copy).
@@ -50,7 +51,7 @@ All tests are in-module `#[cfg(test)]` blocks using `tempfile` for isolation. No
 - `types.rs` — `Ffi*` mirror structs with `#[derive(uniffi::Record)]` and `From` impls in both directions
 - `error.rs` — `FfiTuckError` enum with `#[derive(uniffi::Error)]`, converts from `TuckError`
 - `progress.rs` — `FfiProgress` callback interface (`#[uniffi::export(callback_interface)]`) and `ProgressBridge` that implements core's `Progress` trait
-- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_paths`, `scan_for_space`, `recheck_drive`, `plan_tidy`, `tidy_drive`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_record`, `load_pending`, `cleanup_pending`
+- `functions.rs` — `#[uniffi::export]` free functions: `list_drives`, `resolve_drive`, `plan_add`, `execute_batch`, `sort_paths`, `scan_for_space`, `recheck_drive`, `parts_to_bin`, `plan_tidy`, `tidy_drive`, `find_rebuildable`, `files_to_download`, `path_size`, `synced_by_icloud`, `matches_archive`, `delete_local`, `restore_item`, `forget_missing`, `load_record`, `load_pending`, `cleanup_pending`
 
 ### macOS app (TuckApp/)
 

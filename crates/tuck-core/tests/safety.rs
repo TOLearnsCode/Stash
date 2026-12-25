@@ -179,7 +179,7 @@ fn scan_sorts_files_into_the_right_groups() {
     assert_eq!(r.duplicates.len(), 1);
     assert_eq!(r.duplicates[0].paths.len(), 2);
     let names: Vec<_> = r.rebuildable.iter().map(|i| i.path.strip_prefix(&home).unwrap().to_str().unwrap()).collect();
-    assert_eq!(names, ["Downloads/app.dmg", "Library/Caches", "Documents/web/node_modules"]);
+    assert_eq!(names, ["Downloads/app.dmg", "Documents/web/node_modules"]);
     // With no age limit everything is old, but never standard folders or Library.
     let old = run(0).old;
     assert_eq!(old.len(), 3, "{old:?}");
@@ -305,6 +305,7 @@ fn a_scan_can_be_stopped_and_flags_what_not_to_bin() {
     };
     assert_eq!(flag(".npm"), Some(true));
     assert_eq!(flag("Library/Caches"), Some(false));
+    assert!(r.choose.is_empty(), "loose files are not something to choose");
     assert_eq!(flag(".sometool"), Some(false));
 
     struct Stopped;
@@ -441,4 +442,88 @@ fn tidying_moves_only_what_it_should_and_survives_being_cut_short() {
     delete_local(&t.src).unwrap();
     execute_restore(&plan_restore(&t.src, &t.drive).unwrap(), false, None).unwrap();
     assert!(inventory(&t.src).unwrap().files == before.files);
+}
+
+#[test]
+fn tool_folders_are_split_and_unsaved_work_is_kept() {
+    use std::process::Command;
+    use tuck_core::tools::parts_to_bin;
+    let home = TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let put = |rel: &str, bytes: &[u8]| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        p
+    };
+    let big = vec![1u8; 1_500_000];
+
+    // Two Ollama models that share a file.
+    let blob = |c: char| c.to_string().repeat(64);
+    for c in ['a', 'b', 'c'] {
+        put(&format!(".ollama/models/blobs/sha256-{}", blob(c)), &big);
+    }
+    let model = |tag: &str, own: char| {
+        let json = format!(r#"{{"config":{{"digest":"sha256:{}"}},"layers":[{{"digest":"sha256:{}"}}]}}"#, blob('c'), blob(own));
+        put(&format!(".ollama/models/manifests/registry.ollama.ai/library/llama/{tag}"), json.as_bytes())
+    };
+    let (small, large) = (model("small", 'a'), model("large", 'b'));
+
+    put(".cache/huggingface/hub/models--org--voice/x", &big);
+    put(".cache/uv/x", &big);
+    put("Library/Caches/com.example.app/x", &big);
+    put("Library/Caches/com.apple.thing/x", &big);
+    put(".kokoro-venv/pyvenv.cfg", b"");
+    put(".kokoro-venv/lib", &big);
+    put(".claude/history", &big);
+
+    // One project with four copies made for agents.
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = Command::new("git").arg("-C").arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args)
+            .output().unwrap().status.success();
+        assert!(ok, "git {args:?}");
+    };
+    let main = home.join("site");
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join(".gitignore"), "node_modules\n").unwrap();
+    fs::write(main.join("package.json"), "{}").unwrap();
+    fs::write(main.join("code"), &big).unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "x"]);
+    let trees = home.join(".t3/worktrees/site");
+    for name in ["clean", "dirty", "newfile", "lost"] {
+        git(&main, &["worktree", "add", "-q", "--detach", trees.join(name).to_str().unwrap()]);
+    }
+    fs::write(trees.join("dirty/code"), "changed").unwrap();
+    put(".t3/worktrees/site/dirty/node_modules/x", &big);
+    put(".t3/worktrees/site/newfile/idea.txt", b"idea");
+    fs::write(trees.join("lost/package.json"), "{ }").unwrap();
+    git(&trees.join("lost"), &["commit", "-qam", "only here"]);
+
+    let opts = ScanOptions { root: home.clone(), home: Some(home.clone()), older_than_days: 1, min_size: 1_000_000 };
+    let r = scan(&opts, None).unwrap();
+    let mut seen: Vec<(String, bool)> = r.choose.iter().map(|i| (i.name.clone().unwrap(), i.can_bin)).collect();
+    seen.sort();
+    let expected = [
+        (".kokoro-venv", true), ("com.apple.thing", false), ("com.example.app", true), ("llama:large", true), ("llama:small", true),
+        ("org/voice", true), ("site / clean", true), ("site / dirty", false), ("site / lost", false), ("site / newfile", false), ("uv", true),
+    ];
+    assert_eq!(seen, expected.map(|(n, b)| (n.to_string(), b)));
+    assert!(r.rebuildable.iter().any(|i| i.path == trees.join("dirty/node_modules")));
+    assert!(r.check.iter().any(|i| i.path == home.join(".claude") && !i.can_bin));
+
+    // The shared file stays while one model still needs it, and goes with both.
+    let names = |chosen: &[PathBuf]| -> Vec<Vec<PathBuf>> { parts_to_bin(chosen).unwrap().into_iter().map(|(_, p)| p).collect() };
+    let file = |c| home.join(format!(".ollama/models/blobs/sha256-{}", blob(c)));
+    assert_eq!(names(&[small.clone()]), [vec![small.clone(), file('a')]]);
+    assert_eq!(names(&[small.clone(), large.clone()]).concat().len(), 5);
+    fs::write(&large, "broken").unwrap();
+    assert!(parts_to_bin(&[small]).is_err(), "can't tell what the other one needs");
+
+    // Checked again at the last moment.
+    assert!(parts_to_bin(&[trees.join("clean")]).is_ok());
+    put(".t3/worktrees/site/clean/new", b"just written");
+    assert!(parts_to_bin(&[trees.join("clean")]).is_err());
 }

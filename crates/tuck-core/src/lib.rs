@@ -13,6 +13,7 @@ pub mod restore;
 pub mod scan;
 pub mod sort;
 pub mod tidy;
+pub mod tools;
 pub mod transfer;
 pub mod update;
 pub mod verify;
