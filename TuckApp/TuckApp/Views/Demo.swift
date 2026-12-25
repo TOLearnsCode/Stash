@@ -170,6 +170,8 @@ enum Demo {
         await send(keep: false)
         await wait(for: .done)
         check(contents().isEmpty, "move deletes the originals")
+        for _ in 0..<150 where model.freed < 300_000_000 { try? await Task.sleep(for: .milliseconds(100)) }
+        check(model.freed > 300_000_000, "it measured \(formatBytes(model.freed)) freed")
         model.screen = .drive
         model.planTidying()
         check(model.tidyPlan?.count == before.count, "it plans to tidy everything")
@@ -180,8 +182,6 @@ enum Demo {
         let places = Set(model.entries.map { $0.folder(on: model.drive!) })
         check(places == ["Images / Login page", "Other"], "sorted into \(places.sorted())")
 
-        for _ in 0..<150 where model.freed < 300_000_000 { try? await Task.sleep(for: .milliseconds(100)) }
-        check(model.freed > 300_000_000, "it measured \(formatBytes(model.freed)) freed")
         model.recheck()
         await wait(for: .drive)
         check(model.checkedAt != nil && model.damaged.isEmpty && model.problem == nil, "the recheck finds nothing wrong")
